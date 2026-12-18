@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 
 const STORAGE_KEY = 'nero-chat-model'
+const SHOW_MODEL_SWITCH = false
 const MODEL_LABELS = {
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
@@ -77,6 +78,7 @@ const ChatWidget = () => {
 
   const chooseModel = next => {
     setModel(next)
+    if (!SHOW_MODEL_SWITCH) return
     try {
       sessionStorage.setItem(STORAGE_KEY, next)
     } catch {
@@ -98,9 +100,15 @@ const ChatWidget = () => {
       .then(data => {
         if (!active) return
         const list = Array.isArray(data.models)
-          ? data.models.filter(item => item === 'openai' || item === 'deepseek')
+          ? data.models.filter(
+              item => item === 'openai' || item === 'deepseek' || item === 'default'
+            )
           : []
         setModels(list)
+        if (!SHOW_MODEL_SWITCH) {
+          setModel(list.length ? 'default' : null)
+          return
+        }
         let stored = null
         try {
           stored = sessionStorage.getItem(STORAGE_KEY)
@@ -229,7 +237,9 @@ const ChatWidget = () => {
               userMessage.id,
               assistantMessage.id,
               trimmed,
-              `That model isn't available, switched to ${labelFor(next)}.`
+              SHOW_MODEL_SWITCH
+                ? `That model isn't available, switched to ${labelFor(next)}.`
+                : 'Sorry, something went wrong. Please try again.'
             )
           } else {
             failBeforeStream(
@@ -341,7 +351,7 @@ const ChatWidget = () => {
         >
           <div className="chat-widget__header">
             <h2 className="chat-widget__title">Ask about Nero</h2>
-            {models && models.length > 1 && (
+            {SHOW_MODEL_SWITCH && models && models.length > 1 && (
               <div className="chat-widget__model" role="group" aria-label="Model">
                 {models.map(item => (
                   <button
@@ -356,7 +366,7 @@ const ChatWidget = () => {
                 ))}
               </div>
             )}
-            {models && models.length === 1 && (
+            {SHOW_MODEL_SWITCH && models && models.length === 1 && (
               <span className="chat-widget__model-label">{labelFor(models[0])}</span>
             )}
             <button

@@ -173,9 +173,10 @@ test('a same-origin browser GET without an Origin header is allowed', async () =
   )
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), {
-    models: ['openai', 'deepseek'],
-    default: 'openai',
+    models: ['default'],
+    default: 'default',
   })
+  assert.equal(chat.resolveModel('default', devEnv).model, 'deepseek')
 })
 
 test('the context file loads from the first candidate path that exists', async t => {
@@ -199,7 +200,11 @@ test('GET lists only configured models and POST streams provider text', async ()
     contextText: 'Nero writes about Go.',
   })
   assert.equal(listed.status, 200)
-  assert.deepEqual(await listed.json(), { models: ['openai'], default: 'openai' })
+  assert.deepEqual(await listed.json(), { models: ['default'], default: 'default' })
+  assert.equal(
+    chat.resolveModel('default', { OPENAI_API_KEY: 'test-openai' }).model,
+    'openai'
+  )
 
   const none = await chat.handleRequest(fakeRequest(), {
     env: { NETLIFY_DEV: 'true' },

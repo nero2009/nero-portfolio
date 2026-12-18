@@ -105,7 +105,12 @@ export function availableModels(env = process.env) {
 export function resolveDefaultModel(models, env = process.env) {
   const preferred = env.CHAT_DEFAULT_MODEL
   if (typeof preferred === 'string' && models.includes(preferred)) return preferred
+  if (models.includes('deepseek')) return 'deepseek'
   return models[0] ?? null
+}
+
+export function visitorModels(models) {
+  return models.length ? ['default'] : []
 }
 
 export function buildSystemPrompt(contextText) {
@@ -178,7 +183,7 @@ export function resolveModel(requested, env = process.env) {
   if (models.length === 0) {
     return { ok: false, status: 503, error: 'chat_unavailable' }
   }
-  if (requested == null || requested === '') {
+  if (requested == null || requested === '' || requested === 'default') {
     return { ok: true, model: resolveDefaultModel(models, env), models }
   }
   if (
@@ -264,9 +269,10 @@ export async function handleRequest(req, deps = {}) {
 
   if (req.method === 'GET') {
     const models = availableModels(env)
+    const visible = visitorModels(models)
     return jsonResponse(
       200,
-      { models, default: resolveDefaultModel(models, env) },
+      { models: visible, default: visible[0] ?? null },
       originHeader
     )
   }
