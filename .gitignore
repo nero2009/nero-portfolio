@@ -52,8 +52,14 @@ typings/
 *.tgz
 
 # dotenv environment variables file
+.env
+.env.*
+!.env.example
 .env.development
 .env.production
+
+# Netlify local state
+.netlify/
 
 # gatsby files
 .cache/

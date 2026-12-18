@@ -1,0 +1,14 @@
+[build]
+  command = "npm run build"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  included_files = ["netlify/functions/chat-context.md"]
+
+[dev]
+  framework = "#custom"
+  command = "npm run develop"
+  targetPort = 8000
+  port = 8888

@@ -27,6 +27,7 @@
     "gatsby-source-filesystem": "^5.13.1",
     "gatsby-transformer-remark": "^6.13.1",
     "gatsby-transformer-sharp": "^5.13.1",
+    "openai": "^7.79.0",
     "prismjs": "^1.29.0",
     "prop-types": "^15.6.2",
     "react": "^18.2.0",
@@ -43,7 +44,7 @@
     "develop": "gatsby develop",
     "start": "npm run develop",
     "format": "prettier --write \"src/**/*.js\"",
-    "test": "echo \"Write tests! -> https://gatsby.app/unit-testing\""
+    "test": "node --test"
   },
   "devDependencies": {
     "prettier": "^1.15.2"
