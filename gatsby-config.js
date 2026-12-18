@@ -25,7 +25,7 @@ module.exports = {
       },
       {
         title: 'Linkedin',
-        link: '',
+        link: 'https://www.linkedin.com/in/adaware-oghenero/?skipRedirect=true',
         icon: 'linkedin',
       },
     ],
