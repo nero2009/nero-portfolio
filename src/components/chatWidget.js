@@ -11,38 +11,110 @@ const STARTERS = [
   'What has Nero written about AI?',
   'Which projects has Nero built?',
 ]
-const URL_PATTERN = /https?:\/\/[^\s<]+/g
+const INLINE_PATTERN =
+  /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<]+)/g
 
 function labelFor(model) {
   return MODEL_LABELS[model] || model
 }
 
-function MessageBody({ text }) {
-  if (!text) return null
+function linkNode(key, href, children) {
+  const url = href.replace(/[),.;!?]+$/, '')
+  return (
+    <a key={key} href={url} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  )
+}
+
+function renderInline(text, keyPrefix) {
   const nodes = []
-  const pattern = new RegExp(URL_PATTERN)
+  const pattern = new RegExp(INLINE_PATTERN)
   let lastIndex = 0
   let match = pattern.exec(text)
   let key = 0
 
   while (match) {
-    const raw = match[0]
-    const url = raw.replace(/[),.;!?]+$/, '')
-    const trailing = raw.slice(url.length)
     if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index))
-    nodes.push(
-      <a key={key} href={url} target="_blank" rel="noopener noreferrer">
-        {url}
-      </a>
-    )
+    if (match[1] && match[2]) {
+      nodes.push(linkNode(`${keyPrefix}-a-${key}`, match[2], match[1]))
+    } else if (match[3]) {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${key}`}>
+          {renderInline(match[3], `${keyPrefix}-b-${key}`)}
+        </strong>
+      )
+    } else if (match[4]) {
+      const raw = match[4]
+      const url = raw.replace(/[),.;!?]+$/, '')
+      nodes.push(linkNode(`${keyPrefix}-u-${key}`, url, url))
+      if (raw.length > url.length) nodes.push(raw.slice(url.length))
+    }
     key += 1
-    if (trailing) nodes.push(trailing)
-    lastIndex = match.index + raw.length
+    lastIndex = match.index + match[0].length
     match = pattern.exec(text)
   }
 
   if (lastIndex < text.length) nodes.push(text.slice(lastIndex))
   return nodes
+}
+
+function parseBlocks(text) {
+  const blocks = []
+  let paragraph = []
+  let list = null
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return
+    blocks.push({ type: 'p', text: paragraph.join('\n') })
+    paragraph = []
+  }
+
+  const flushList = () => {
+    if (!list) return
+    blocks.push(list)
+    list = null
+  }
+
+  text.split('\n').forEach(line => {
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/)
+    if (bullet) {
+      flushParagraph()
+      if (!list || list.type !== 'ul') {
+        flushList()
+        list = { type: 'ul', items: [] }
+      }
+      list.items.push(bullet[1])
+      return
+    }
+
+    flushList()
+    if (line.trim() === '') {
+      flushParagraph()
+      return
+    }
+    paragraph.push(line)
+  })
+
+  flushParagraph()
+  flushList()
+  return blocks
+}
+
+function MessageBody({ text }) {
+  if (!text) return null
+  return parseBlocks(text).map((block, index) => {
+    if (block.type === 'ul') {
+      return (
+        <ul key={`list-${index}`}>
+          {block.items.map((item, itemIndex) => (
+            <li key={`item-${itemIndex}`}>{renderInline(item, `i-${index}-${itemIndex}`)}</li>
+          ))}
+        </ul>
+      )
+    }
+    return <p key={`p-${index}`}>{renderInline(block.text, `p-${index}`)}</p>
+  })
 }
 
 const ChatWidget = () => {
@@ -374,8 +446,17 @@ const ChatWidget = () => {
               type="button"
               className="chat-widget__close"
               onClick={close}
+              aria-label="Close"
             >
-              Close
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M3.5 3.5l9 9M12.5 3.5l-9 9"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           </div>
 
@@ -465,7 +546,7 @@ const ChatWidget = () => {
             </form>
           )}
           <p className="chat-widget__disclaimer">
-            AI answers can be wrong. Check Nero's blogs for details.
+            AI answers can be wrong.
           </p>
         </div>
       )}
