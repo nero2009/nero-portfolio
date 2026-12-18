@@ -4,42 +4,48 @@ import Share from '../components/share'
 import Layout from '../components/layout'
 import Seo from '../components/seo'
 import FloatingShare from '../components/floatingshare'
+import BackArrow from '../components/backArrow'
 import kebabCase from '../utils/kebabCase'
 
-const BackArrow = () => {
-  return (
-    <svg
-      width="20px"
-      height="20px"
-      viewBox="0 -6.5 36 36"
-      version="1.1"
-      xmlns="http://www.w3.org/2000/svg"
-      xmlnsXlink="http://www.w3.org/1999/xlink"
-    >
-      <g
-        id="icons"
-        stroke="none"
-        strokeWidth="1"
-        fill="none"
-        fillRule="evenodd"
-      >
-        <g
-          transform="translate(-342.000000, -159.000000)"
-          fill="#252528"
-          fill-rule="nonzero"
-        >
-          <g id="square-filled" transform="translate(50.000000, 120.000000)">
-            <path
-              d="M317.108012,39.2902857 L327.649804,49.7417043 L327.708994,49.7959169 C327.889141,49.9745543 327.986143,50.2044182 328,50.4382227 L328,50.5617773 C327.986143,50.7955818 327.889141,51.0254457 327.708994,51.2040831 L327.6571,51.2479803 L317.108012,61.7097143 C316.717694,62.0967619 316.084865,62.0967619 315.694547,61.7097143 C315.30423,61.3226668 315.30423,60.6951387 315.694547,60.3080911 L324.702666,51.3738496 L292.99947,51.3746291 C292.447478,51.3746291 292,50.9308997 292,50.3835318 C292,49.8361639 292.447478,49.3924345 292.99947,49.3924345 L324.46779,49.3916551 L315.694547,40.6919089 C315.30423,40.3048613 315.30423,39.6773332 315.694547,39.2902857 C316.084865,38.9032381 316.717694,38.9032381 317.108012,39.2902857 Z M327.115357,50.382693 L316.401279,61.0089027 L327.002151,50.5002046 L327.002252,50.4963719 L326.943142,50.442585 L326.882737,50.382693 L327.115357,50.382693 Z"
-              id="left-arrow"
-              transform="translate(310.000000, 50.500000) scale(-1, 1) translate(-310.000000, -50.500000) "
-            ></path>
-          </g>
-        </g>
-      </g>
-    </svg>
-  )
+const GITHUB_EDIT_ROOT =
+  'https://github.com/nero2009/nero-portfolio/edit/master/src/articles/'
+
+const githubEditUrl = relativePath => {
+  if (!relativePath) return null
+
+  const encodedPath = relativePath
+    .split('/')
+    .map(segment => encodeURIComponent(segment))
+    .join('/')
+
+  return `${GITHUB_EDIT_ROOT}${encodedPath}`
 }
+
+const EditIcon = () => (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    <path
+      d="M12 20h9"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
 
 const Template = ({ data }) => {
   const [showShare, setShowShare] = useState(false)
@@ -65,6 +71,7 @@ const Template = ({ data }) => {
   }, [showShare])
 
   const blog = data.markdownRemark
+  const editUrl = githubEditUrl(blog.parent?.relativePath)
   const date = new Date(blog.frontmatter.date)
   const options = {
     weekday: 'long',
@@ -77,17 +84,17 @@ const Template = ({ data }) => {
     <Layout>
       <div className="layout-container">
         <header>
-          <Link to="/" className="article-back-button">
+          <Link to="/" className="article-back-button" aria-label="Back to home">
             <BackArrow />
           </Link>
           <h1 className="article__title">{blog.frontmatter.title}</h1>
         </header>
 
         <div className="divider" />
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <div className="article__meta">
           <div>
             <h4 className="article__author">
-              Written by {blog.frontmatter.author}
+              {blog.frontmatter.author}
             </h4>
             <h4 className="article__date">
               {date.toLocaleDateString('en-US', options)}
@@ -102,7 +109,6 @@ const Template = ({ data }) => {
         </div>
         {blog.frontmatter.tags && blog.frontmatter.tags.length > 0 && (
           <div className="article__tags">
-            <span className="article__tags-label">Tags:</span>
             {blog.frontmatter.tags.map(tag => (
               <Link
                 key={tag}
@@ -123,14 +129,27 @@ const Template = ({ data }) => {
           title={blog.frontmatter.title}
           url={`${data.site.siteMetadata.siteUrl}${blog.frontmatter.path}`}
         />
+        {editUrl && (
+          <div className="article__edit">
+            <a
+              className="article__edit-link"
+              href={editUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <EditIcon />
+              Edit this page
+            </a>
+          </div>
+        )}
         <div className="divider" />
         <footer className="article__footer">
           <p>
             Personal Blog of{' '}
             <a
               href="https://www.linkedin.com/in/adaware-oghenero/"
-              target="__blank"
-              rel="noopener"
+              target="_blank"
+              rel="noopener noreferrer"
             >
               Oghenero Adaware
             </a>
@@ -143,12 +162,15 @@ const Template = ({ data }) => {
 
 export default Template
 
-export const Head = ({ data, location }) => {
+export const Head = ({ data, location, pageContext }) => {
   const blog = data?.markdownRemark
   const siteUrl = data?.site?.siteMetadata?.siteUrl || 'https://finallynero.dev'
   const articleUrl = `${siteUrl}${blog?.frontmatter?.path ||
     location?.pathname ||
     ''}`
+  const socialImageUrl = pageContext?.socialImagePath
+    ? `${siteUrl}${pageContext.socialImagePath}`
+    : undefined
 
   const articleSchema = {
     '@context': 'https://schema.org',
@@ -167,6 +189,14 @@ export const Head = ({ data, location }) => {
     },
     datePublished: blog?.frontmatter?.date,
     dateModified: blog?.frontmatter?.date,
+    image: socialImageUrl
+      ? {
+          '@type': 'ImageObject',
+          url: socialImageUrl,
+          width: 1200,
+          height: 630,
+        }
+      : undefined,
     publisher: {
       '@type': 'Person',
       name: 'Oghenero Adaware',
@@ -187,6 +217,9 @@ export const Head = ({ data, location }) => {
         description={blog?.frontmatter?.description}
         author="Oghenero Adaware"
         pathname={location?.pathname}
+        image={pageContext?.socialImagePath}
+        imageAlt={blog?.frontmatter?.title}
+        type="article"
       />
       <script type="application/ld+json">
         {JSON.stringify(articleSchema)}
@@ -199,6 +232,11 @@ export const articleQuery = graphql`
   query BlogPostByPath($slug: String!) {
     markdownRemark(frontmatter: { path: { eq: $slug } }) {
       html
+      parent {
+        ... on File {
+          relativePath
+        }
+      }
       frontmatter {
         path
         title
