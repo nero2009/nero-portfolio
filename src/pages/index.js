@@ -4,6 +4,7 @@ import Seo from '../components/seo'
 import Layout from '../components/layout'
 import Blog from '../components/blog'
 import Hero from '../components/hero'
+import HeroChatBar from '../components/chat/HeroChatBar'
 import kebabCase from '../utils/kebabCase'
 
 const VISIBLE_POSTS = 3
@@ -34,6 +35,7 @@ const blogs = ({ data }) => {
     <Layout className="home">
       <div className="home__shell">
         <Hero />
+        <HeroChatBar />
         <div className="layout-container home__content">
           <div className="blog-page">
             <p className="blog-page__text">blogs</p>
