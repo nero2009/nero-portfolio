@@ -12,14 +12,18 @@ const HOLD_MS = 4500
 const COLLAPSE_MS = 320
 const REST_MS = 600
 
-function usePrefersReducedMotion() {
+function useHydratedReducedMotion() {
   const motionPref = useReducedMotion()
-  return Boolean(motionPref)
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    setMounted(true)
+  }, [])
+  return { mounted, reduced: mounted && Boolean(motionPref) }
 }
 
 const HeroChatBar = () => {
   const chat = useOptionalChat()
-  const reduced = usePrefersReducedMotion()
+  const { mounted, reduced } = useHydratedReducedMotion()
   const slotRef = useRef(null)
   const pausedRef = useRef(false)
   const hoveringRef = useRef(false)
@@ -65,7 +69,7 @@ const HeroChatBar = () => {
 
   // Demo choreography.
   useEffect(() => {
-    if (typeof window === 'undefined') return undefined
+    if (!mounted || typeof window === 'undefined') return undefined
     if (reduced) {
       setTyped(DEMO_QA[0].question)
       setIndex(0)
@@ -140,7 +144,7 @@ const HeroChatBar = () => {
       timersRef.current.forEach(id => window.clearTimeout(id))
       timersRef.current = []
     }
-  }, [reduced, open])
+  }, [mounted, reduced, open])
 
   const stopDemo = () => {
     stoppedRef.current = true
