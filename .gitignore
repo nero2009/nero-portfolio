@@ -57,6 +57,8 @@ typings/
 !.env.example
 .env.development
 .env.production
+chat-service/.env
+chat-service/node_modules/
 
 # Netlify local state
 .netlify/
