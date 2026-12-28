@@ -233,16 +233,35 @@ function isMobileViewport(width) {
   return Number(width) < MOBILE_BREAKPOINT
 }
 
+// A path is only safe for client-side navigation when the browser resolves it
+// against this origin. Browsers treat "\" like "/" in URLs and drop tab and
+// newline characters, so "/\evil.com", "/\\evil.com" and "/\t/evil.com" all
+// become protocol-relative links to another host.
+function isSafeInternalPath(path) {
+  if (!path.startsWith('/')) return false
+  if (path.length > 1 && (path[1] === '/' || path[1] === '\\')) return false
+  if (path.includes('\\')) return false
+  try {
+    return new URL(path, 'https://finallynero.dev/').origin === 'https://finallynero.dev'
+  } catch {
+    return false
+  }
+}
+
 function internalPathFromHref(href) {
-  const raw = String(href || '').trim()
+  // Browsers strip ASCII tab, newline and carriage return before resolving a URL.
+  const raw = String(href || '')
+    .replace(/[\t\n\r]/g, '')
+    .trim()
   if (!raw) return null
-  if (raw.startsWith('//')) return null
-  if (raw.startsWith('/')) return raw
+  if (raw.startsWith('/')) return isSafeInternalPath(raw) ? raw : null
+  if (raw.startsWith('\\')) return null
   try {
     const url = new URL(raw)
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
     if (!SITE_HOSTS.includes(url.hostname.toLowerCase())) return null
-    return (url.pathname || '/') + url.search + url.hash
+    const path = (url.pathname || '/') + url.search + url.hash
+    return isSafeInternalPath(path) ? path : null
   } catch {
     return null
   }

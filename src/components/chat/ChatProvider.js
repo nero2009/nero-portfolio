@@ -50,6 +50,28 @@ export function useOptionalChat() {
   return useContext(ChatContext)
 }
 
+// Launchers that can take focus back after the chat closes, in priority order.
+const LAUNCHER_SELECTOR = '.chat-dock, .hero-chat__row'
+
+function isFocusableLauncher(node) {
+  if (!node || typeof node.focus !== 'function' || typeof document === 'undefined') return false
+  if (node === document.body || node === document.documentElement) return false
+  if (!document.contains(node)) return false
+  if (node.disabled) return false
+  const rect = node.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
+}
+
+function findVisibleLauncher() {
+  if (typeof document === 'undefined') return null
+  // querySelectorAll returns document order, so check the dock explicitly first.
+  for (const selector of LAUNCHER_SELECTOR.split(', ')) {
+    const node = document.querySelector(selector)
+    if (isFocusableLauncher(node)) return node
+  }
+  return null
+}
+
 function readSession(key) {
   if (typeof window === 'undefined') return null
   try {
@@ -165,13 +187,28 @@ export function ChatProvider({ children }) {
   const closeChat = useCallback(() => {
     setOpen(false)
     const target = returnFocusRef.current
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        if (target && typeof target.focus === 'function' && document.contains(target)) {
-          target.focus({ preventScroll: true })
-        }
-      })
+    returnFocusRef.current = null
+    if (typeof window === 'undefined') return
+    // The launcher that opened the chat (dock button or hero bar) unmounts while
+    // the chat is open and remounts after close, possibly after the exit
+    // animation. Retry for a short while until a focus target is back in the DOM.
+    const started = window.performance.now()
+    const restore = () => {
+      if (!mountedRef.current) return
+      if (isFocusableLauncher(target)) {
+        target.focus({ preventScroll: true })
+        return
+      }
+      const launcher = findVisibleLauncher()
+      if (launcher) {
+        launcher.focus({ preventScroll: true })
+        return
+      }
+      if (window.performance.now() - started < 1200) {
+        window.requestAnimationFrame(restore)
+      }
     }
+    window.requestAnimationFrame(restore)
   }, [])
 
   const toggleChat = useCallback(
@@ -246,7 +283,13 @@ export function ChatProvider({ children }) {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === 'k') {
         event.preventDefault()
         setOpen(current => {
-          if (current && inputRef.current) inputRef.current.focus({ preventScroll: true })
+          if (current) {
+            if (inputRef.current) inputRef.current.focus({ preventScroll: true })
+            return true
+          }
+          const active = document.activeElement
+          returnFocusRef.current =
+            active && active !== document.body && typeof active.focus === 'function' ? active : null
           return true
         })
       }

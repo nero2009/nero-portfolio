@@ -152,3 +152,32 @@ test('internal links are recognised for finallynero.dev and relative paths only'
   assert.equal(ux.internalPathFromHref('//finallynero.dev/x'), null)
   assert.equal(ux.internalPathFromHref('javascript:alert(1)'), null)
 })
+
+test('backslash and control-character open redirects are not treated as internal paths', () => {
+  const base = 'https://finallynero.dev/'
+  const attacks = [
+    '/\\evil.com',
+    '//evil.com',
+    '/\\\\evil.com',
+    '\\\\evil.com',
+    '/\\/evil.com',
+    '/\t/evil.com',
+    '/\n/evil.com',
+    '/\r\\evil.com',
+    '/about/\\..\\evil',
+    'https://finallynero.dev/\\evil.com',
+    'https://finallynero.dev//evil.com',
+    'https://www.finallynero.dev/\\\\evil.com',
+  ]
+  for (const href of attacks) {
+    assert.equal(ux.internalPathFromHref(href), null, JSON.stringify(href))
+  }
+  // Sanity: the plain-path attacks really would leave the site if resolved by the browser.
+  for (const href of attacks.slice(0, 8)) {
+    assert.notEqual(new URL(href, base).origin, 'https://finallynero.dev', JSON.stringify(href))
+  }
+  // Normal internal links still pass.
+  assert.equal(ux.internalPathFromHref('/about/'), '/about/')
+  assert.equal(ux.internalPathFromHref('/'), '/')
+  assert.equal(ux.internalPathFromHref('https://finallynero.dev/work/?a=1#b'), '/work/?a=1#b')
+})

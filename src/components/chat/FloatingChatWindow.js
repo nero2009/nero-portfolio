@@ -105,7 +105,9 @@ const FloatingChatWindow = () => {
   }
 
   const onPanelKeyDown = event => {
-    if (event.key !== 'Tab' || !panelRef.current) return
+    // Only the mobile sheet is modal. On desktop the panel is non-modal, so Tab
+    // moves on to the page naturally.
+    if (!mobile || event.key !== 'Tab' || !panelRef.current) return
     const focusable = panelRef.current.querySelectorAll(
       'button:not([disabled]), textarea:not([disabled]), a[href]'
     )
@@ -130,6 +132,8 @@ const FloatingChatWindow = () => {
   const onDragEnd = (event, info) => {
     setDragging(false)
     if (mobile) {
+      // A swipe past either threshold dismisses. Otherwise dragSnapToOrigin
+      // springs the sheet back to its resting position.
       if (info.offset.y > 90 || info.velocity.y > 600) chat.closeChat()
       return
     }
@@ -179,6 +183,7 @@ const FloatingChatWindow = () => {
           dragListener={false}
           dragControls={dragControls}
           dragMomentum={false}
+          dragSnapToOrigin={mobile}
           dragElastic={mobile ? 0.05 : 0.06}
           dragConstraints={
             mobile

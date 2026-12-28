@@ -22,6 +22,8 @@ const HeroChatBar = () => {
   const reduced = usePrefersReducedMotion()
   const slotRef = useRef(null)
   const pausedRef = useRef(false)
+  const hoveringRef = useRef(false)
+  const focusWithinRef = useRef(false)
   const stoppedRef = useRef(false)
   const timersRef = useRef([])
 
@@ -83,7 +85,12 @@ const HeroChatBar = () => {
             timersRef.current.push(id)
             return
           }
-          const id = window.setTimeout(() => resolve(true), ms)
+          const id = window.setTimeout(() => {
+            if (cancelled || stoppedRef.current) return resolve(false)
+            // Hover or keyboard focus that began mid-wait still holds the step.
+            if (pausedRef.current) return start()
+            resolve(true)
+          }, ms)
           timersRef.current.push(id)
         }
         start()
@@ -159,12 +166,23 @@ const HeroChatBar = () => {
       className={'hero-chat' + (open ? ' hero-chat--detached' : '')}
       style={slotStyle}
       onMouseEnter={() => {
+        hoveringRef.current = true
         pausedRef.current = true
         setHovering(true)
       }}
       onMouseLeave={() => {
-        pausedRef.current = false
+        hoveringRef.current = false
+        pausedRef.current = focusWithinRef.current
         setHovering(false)
+      }}
+      onFocus={() => {
+        focusWithinRef.current = true
+        pausedRef.current = true
+      }}
+      onBlur={event => {
+        if (event.currentTarget.contains(event.relatedTarget)) return
+        focusWithinRef.current = false
+        pausedRef.current = hoveringRef.current
       }}
     >
       {open ? (
