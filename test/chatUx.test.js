@@ -138,6 +138,12 @@ test('demo Q&A data is valid, starts with the skills question, and links interna
     assert.ok(item.answer.split(/\s+/).length <= 32, 'answer stays short enough for the preview')
   }
   assert.equal(ux.isValidDemoItem({ question: 'x', answer: 'y', sources: [] }), false)
+  assert.deepEqual(ux.DEMO_QA[0].sources, [{ title: 'Profile', url: '/' }])
+  for (const item of ux.DEMO_QA) {
+    for (const source of item.sources) {
+      assert.ok(!/^\/about\/?$/.test(source.url), 'demo sources must not link to the removed About page')
+    }
+  }
   assert.equal(
     ux.isValidDemoItem({ question: 'x', answer: 'y', sources: [{ title: 'a', url: 'https://example.com' }] }),
     false

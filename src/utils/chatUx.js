@@ -17,7 +17,7 @@ const DEMO_QA = [
     question: "What are Nero's primary skills?",
     answer:
       'TypeScript, React, Node.js and React Native, with Go and Python too. Lately his focus is AI: LLM apps, RAG and inference engineering.',
-    sources: [{ title: 'About', url: '/about/' }],
+    sources: [{ title: 'Profile', url: '/' }],
   },
   {
     id: 'chat',
