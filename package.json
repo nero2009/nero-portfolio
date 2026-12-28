@@ -48,7 +48,7 @@
     "develop": "gatsby develop",
     "start": "npm run develop",
     "format": "prettier --write \"src/**/*.js\"",
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "prettier": "^1.15.2"

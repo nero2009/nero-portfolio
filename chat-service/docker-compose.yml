@@ -1,0 +1,39 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.0-pg17
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+      POSTGRES_DB: chat
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - chat_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: chat-service/Dockerfile
+    ports:
+      - "8787:8787"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://chat:chat@db:5432/chat
+      NODE_ENV: development
+      PORT: "8787"
+      REPO_ROOT: /app
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ../src/articles:/app/src/articles:ro
+      - ./content:/app/chat-service/content:ro
+
+volumes:
+  chat_pgdata:

@@ -1,0 +1,56 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.0-pg17
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: chat
+    volumes:
+      - chat_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ..
+      dockerfile: chat-service/Dockerfile
+    mem_limit: 256m
+    expose:
+      - "8787"
+    environment:
+      NODE_ENV: production
+      PORT: "8787"
+      TRUST_PROXY: "true"
+      DATABASE_URL: postgresql://chat:${POSTGRES_PASSWORD}@db:5432/chat
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      CHAT_MODEL: ${CHAT_MODEL:-}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      RETRIEVAL_MIN_SCORE: ${RETRIEVAL_MIN_SCORE:-0.30}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-10}
+      RATE_LIMIT_PER_HOUR: ${RATE_LIMIT_PER_HOUR:-60}
+      DAILY_SPEND_CAP_USD: ${DAILY_SPEND_CAP_USD:-1}
+      PRICE_EMBED_PER_M: ${PRICE_EMBED_PER_M:-}
+      PRICE_CHAT_IN_PER_M: ${PRICE_CHAT_IN_PER_M:-}
+      PRICE_CHAT_OUT_PER_M: ${PRICE_CHAT_OUT_PER_M:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://finallynero.dev}
+      REPO_ROOT: /app
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 40s
+    restart: unless-stopped
+
+volumes:
+  chat_pgdata:

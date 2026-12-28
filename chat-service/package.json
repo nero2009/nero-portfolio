@@ -1,0 +1,23 @@
+{
+  "name": "nero-chat-service",
+  "private": true,
+  "version": "0.1.0",
+  "description": "RAG chat API for finallynero.dev",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/cli/migrate.js",
+    "ingest": "node src/cli/ingest.js",
+    "sync-readmes": "node src/cli/sync-readmes.js",
+    "eval": "node evals/run.js",
+    "test": "node --test test/unit.test.js test/db.test.js"
+  },
+  "dependencies": {
+    "gray-matter": "^4.0.3",
+    "openai": "^7.79.0",
+    "pg": "^8.16.3"
+  }
+}
