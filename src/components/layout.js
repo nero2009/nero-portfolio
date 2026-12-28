@@ -4,7 +4,6 @@ import { StaticQuery, graphql } from 'gatsby'
 
 import Header from './header'
 import Footer from './footer'
-import ChatWidget from './chatWidget'
 import './index.scss'
 
 const Layout = ({ children, className = '' }) => {
@@ -26,7 +25,6 @@ const Layout = ({ children, className = '' }) => {
           <Header />
           <main>{children}</main>
           <Footer />
-          <ChatWidget />
         </div>
       )}
     />

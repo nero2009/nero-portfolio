@@ -4,4 +4,14 @@
  * See: https://www.gatsbyjs.org/docs/ssr-apis/
  */
 
-// You can delete this file if you're not using it
+import React from 'react'
+import ChatProvider, { PageContextBridge } from './src/components/chat/ChatProvider'
+
+export const wrapRootElement = ({ element }) => <ChatProvider>{element}</ChatProvider>
+
+export const wrapPageElement = ({ element, props }) => (
+  <>
+    <PageContextBridge location={props.location} />
+    {element}
+  </>
+)
