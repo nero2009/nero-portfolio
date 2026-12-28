@@ -35,6 +35,7 @@ Names only. Never commit values.
 | `RATE_LIMIT_PER_MINUTE` | Default `10`. |
 | `RATE_LIMIT_PER_HOUR` | Default `60`. |
 | `DAILY_SPEND_CAP_USD` | Default `1`. |
+| `EMBED_TIMEOUT_MS` | Query embedding timeout. Default `10000`. |
 | `PRICE_EMBED_PER_M` | Default `0.02`. |
 | `PRICE_CHAT_IN_PER_M` | Default follows the selected answer provider. |
 | `PRICE_CHAT_OUT_PER_M` | Default follows the selected answer provider. |
@@ -110,7 +111,9 @@ npm run eval
 
 Or run `npm run eval` with `CHAT_API_URL` unset. The runner then starts a local server, which needs `DATABASE_URL` and `OPENAI_API_KEY`. If `DEEPSEEK_API_KEY` is set, answers use DeepSeek.
 
-The runner writes `evals/report.json` with pass or fail per case, latency and tokens, checks the thresholds, and exits non-zero on failure. When `DATABASE_URL` or `TEST_DATABASE_URL` is set, tokens come from the change in `usage_daily` around each case. If tokens cannot be read, the report says so. `EVAL_MAX_REQUESTS` is the request-count guard. If the runner stops early because of that guard, it exits non-zero.
+The runner writes `evals/report.json` with pass or fail per case, latency and tokens, checks the thresholds, and exits non-zero on failure. Reports do not store answer text. When `DATABASE_URL` or `TEST_DATABASE_URL` is set, tokens come from the change in `usage_daily` around each case. If tokens cannot be read, the report says so. `EVAL_MAX_REQUESTS` is the request-count guard. If the runner stops early because of that guard, it exits non-zero.
+
+When the runner starts the local server itself, it raises that server's rate limit unless `RATE_LIMIT_PER_MINUTE` or `RATE_LIMIT_PER_HOUR` is already set. For any target, `EVAL_DELAY_MS` or `EVAL_REQUESTS_PER_MINUTE` paces requests. On HTTP 429 the runner waits for `Retry-After` and retries a bounded number of times. Retries are not counted as extra cases. A case fails if the SSE stream has an `error` event or no `done` event.
 
 For a deployed API, set `CHAT_API_URL=https://chat.finallynero.dev` and `EVAL_ORIGIN=https://finallynero.dev`.
 
@@ -173,6 +176,8 @@ Memory limits in the production compose file:
 
 - API: `mem_limit: 256m`
 - Postgres: `mem_limit: 512m`
+
+The API service healthcheck calls `GET /healthz` with Node `fetch`, because the Alpine image may not include curl or wget.
 
 The database holds no original content. The named volume `chat_pgdata` keeps the index across restarts. Nightly `pg_dump` is optional. After losing the volume, redeploy; startup runs migrations and ingest again.
 

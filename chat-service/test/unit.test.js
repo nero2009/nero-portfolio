@@ -11,8 +11,17 @@ import { buildSearchText, citeUrl } from '../src/chat/retrieve.js'
 import { createRateLimiter } from '../src/security/rateLimit.js'
 import { githubSlug, createSlugger } from '../src/ingest/anchor.js'
 import { buildChatRequest, resolveChatUsage } from '../src/providers/chat.js'
-import { makeTempDir, writePost } from './helpers.js'
+import { embedTexts } from '../src/providers/embeddings.js'
+import { estimateReservation } from '../src/security/budget.js'
+import { refersToCurrentPage } from '../src/chat/retrieve.js'
+import {
+  askWithRetry,
+  interpretChatResponse,
+  localEvalConfig,
+} from '../evals/run.js'
+import { makeTempDir, writePost, writeContentTree } from './helpers.js'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 
 test('a message over 800 characters is rejected with 413', () => {
@@ -281,6 +290,29 @@ test('history-aware search prepends the previous user question when needed', () 
   assert.match(text, /What about this/)
 })
 
+test('page-aware search includes the current post title and never the raw path', () => {
+  const currentPage = {
+    title: 'Scss Cheatsheet',
+    path: '/scss-cheatsheet/',
+    url: 'https://finallynero.dev/scss-cheatsheet/',
+  }
+  const text = buildSearchText(
+    [{ role: 'user', content: 'What does this cover?' }],
+    currentPage
+  )
+  assert.match(text, /Scss Cheatsheet/)
+  assert.equal(text.includes('/scss-cheatsheet/'), false)
+  assert.equal(refersToCurrentPage('What does this cover?'), true)
+  assert.equal(refersToCurrentPage('What else has he written on this topic?'), true)
+  assert.equal(refersToCurrentPage('Who is Nero?'), false)
+
+  const unrelated = buildSearchText(
+    [{ role: 'user', content: 'Who is Nero?' }],
+    currentPage
+  )
+  assert.equal(unrelated.includes('Scss Cheatsheet'), false)
+})
+
 test('rate limiter blocks the 11th request in a minute', () => {
   let now = 1_000_000
   const limiter = createRateLimiter({ perMinute: 10, perHour: 60, now: () => now })
@@ -290,6 +322,32 @@ test('rate limiter blocks the 11th request in a minute', () => {
   const blocked = limiter.check('1.1.1.1')
   assert.equal(blocked.ok, false)
   assert.equal(blocked.retryAfter > 0, true)
+})
+
+test('rate limiter evicts expired IP keys and stays within the key bound', () => {
+  let now = 1_000_000
+  const limiter = createRateLimiter({
+    perMinute: 10,
+    perHour: 60,
+    maxKeys: 3,
+    now: () => now,
+  })
+  assert.equal(limiter.check('1.1.1.1').ok, true)
+  assert.equal(limiter.check('2.2.2.2').ok, true)
+  assert.equal(limiter.size(), 2)
+
+  now += 60 * 60 * 1000 + 1
+  assert.equal(limiter.check('3.3.3.3').ok, true)
+  assert.equal(limiter.size(), 1)
+
+  now += 1
+  assert.equal(limiter.check('4.4.4.4').ok, true)
+  now += 1
+  assert.equal(limiter.check('5.5.5.5').ok, true)
+  now += 1
+  assert.equal(limiter.check('6.6.6.6').ok, true)
+  assert.equal(limiter.size() <= 3, true)
+  assert.equal(limiter.size(), 3)
 })
 
 test('github style slugs match heading anchors', () => {
@@ -338,4 +396,137 @@ test('SSE formatter writes event blocks', () => {
   const events = parseSse(block)
   assert.equal(events[0].event, 'delta')
   assert.equal(events[0].data.text, 'Hi')
+})
+
+test('README citation URL is part of the document content hash', () => {
+  const root = makeTempDir()
+  const contentDir = path.join(root, 'content')
+  writeContentTree(contentDir)
+  const first = loadSources({
+    articlesDir: path.join(root, 'missing-articles'),
+    contentDir,
+    embeddingModel: 'text-embedding-3-small',
+  }).find(source => source.sourceType === 'readme')
+  fs.writeFileSync(
+    path.join(contentDir, 'readmes.json'),
+    JSON.stringify([
+      {
+        repo: 'nero2009/demo',
+        branch: 'main',
+        path: 'README.md',
+        file: 'demo.md',
+        url: 'https://github.com/nero2009/demo-renamed',
+      },
+    ])
+  )
+  const second = loadSources({
+    articlesDir: path.join(root, 'missing-articles'),
+    contentDir,
+    embeddingModel: 'text-embedding-3-small',
+  }).find(source => source.sourceType === 'readme')
+  assert.equal(first.url, 'https://github.com/nero2009/demo')
+  assert.equal(second.url, 'https://github.com/nero2009/demo-renamed')
+  assert.notEqual(first.contentHash, second.contentHash)
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+test('embeddings provider passes the abort signal to the SDK call', async () => {
+  let seen = null
+  const controller = new AbortController()
+  const signal = controller.signal
+  const client = {
+    embeddings: {
+      async create(body, options) {
+        seen = { body, options }
+        return {
+          data: [{ embedding: new Array(1536).fill(0.01), index: 0 }],
+          usage: { total_tokens: 2 },
+        }
+      },
+    },
+  }
+  await embedTexts({
+    texts: ['hello'],
+    model: 'text-embedding-3-small',
+    client,
+    signal,
+  })
+  assert.equal(seen.options.signal, signal)
+})
+
+test('reservation estimate includes query embedding, prompt size and max tokens', () => {
+  const estimate = estimateReservation({
+    searchText: 'abcd',
+    messages: [{ role: 'user', content: 'abcd' }],
+    prices: { embed: 0.02, chatIn: 0.1, chatOut: 0.5 },
+  })
+  assert.equal(estimate.embedTokens, 1)
+  assert.equal(estimate.completionTokens, 500)
+  assert.equal(estimate.promptTokens > 1, true)
+  assert.equal(estimate.cost > 0, true)
+})
+
+test('eval SSE error event fails the case', () => {
+  const raw = [
+    'event: meta\ndata: {"page":null}\n\n',
+    'event: delta\ndata: {"text":"Hello"}\n\n',
+    'event: error\ndata: {"error":"stream_interrupted"}\n\n',
+  ].join('')
+  const result = interpretChatResponse({ status: 200, ok: true, raw })
+  assert.equal(result.ok, false)
+  assert.equal(result.reasons.includes('sse error event'), true)
+})
+
+test('eval missing done event fails the case', () => {
+  const raw = [
+    'event: meta\ndata: {"page":null}\n\n',
+    'event: delta\ndata: {"text":""}\n\n',
+  ].join('')
+  const result = interpretChatResponse({ status: 200, ok: true, raw })
+  assert.equal(result.ok, false)
+  assert.equal(result.reasons.includes('missing done event'), true)
+})
+
+test('eval 429 retry waits and succeeds without treating the retry as a new case', async () => {
+  let hits = 0
+  const server = http.createServer((req, res) => {
+    hits += 1
+    if (hits === 1) {
+      res.writeHead(429, {
+        'Content-Type': 'application/json',
+        'Retry-After': '0',
+      })
+      res.end(JSON.stringify({ error: 'rate_limited' }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end(
+      'event: meta\ndata: {"page":null}\n\nevent: delta\ndata: {"text":"Hi"}\n\nevent: done\ndata: {"finish":"stop"}\n\n'
+    )
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  try {
+    const payload = await askWithRetry(
+      `http://127.0.0.1:${port}`,
+      { messages: [{ role: 'user', content: 'Who is Nero?' }], page: null },
+      { origin: 'http://localhost:8000', maxRetries: 2, sleep: async () => {} }
+    )
+    assert.equal(payload.ok, true)
+    assert.equal(hits, 2)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('local eval server raises the default rate limit unless the user set one', () => {
+  const raised = localEvalConfig({ rateLimitPerMinute: 10, rateLimitPerHour: 60 }, {})
+  assert.equal(raised.rateLimitPerMinute, 1000)
+  assert.equal(raised.rateLimitPerHour, 10000)
+  const kept = localEvalConfig(
+    { rateLimitPerMinute: 10, rateLimitPerHour: 60 },
+    { RATE_LIMIT_PER_MINUTE: '10', RATE_LIMIT_PER_HOUR: '60' }
+  )
+  assert.equal(kept.rateLimitPerMinute, 10)
+  assert.equal(kept.rateLimitPerHour, 60)
 })

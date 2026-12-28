@@ -63,8 +63,15 @@ export async function startServer(overrides = {}) {
       }),
     embedQuery:
       overrides.embedQuery ||
-      (async text => {
-        const result = await embed([text])
+      (async (text, { signal } = {}) => {
+        const result = overrides.embedTexts
+          ? await overrides.embedTexts([text], { signal })
+          : await embedTexts({
+              texts: [text],
+              apiKey: config.openaiApiKey,
+              model: config.embeddingModel,
+              signal,
+            })
         return { embedding: result.embeddings[0], tokens: result.tokens }
       }),
     streamChat:

@@ -1,34 +1,74 @@
+export const DEFAULT_RATE_LIMIT_MAX_KEYS = 10000
+const MINUTE_MS = 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+
 export function createRateLimiter({
   perMinute = 10,
   perHour = 60,
   now = () => Date.now(),
+  maxKeys = DEFAULT_RATE_LIMIT_MAX_KEYS,
 } = {}) {
   const hits = new Map()
+  const keyBound = Number.isFinite(maxKeys) && maxKeys > 0 ? Math.floor(maxKeys) : DEFAULT_RATE_LIMIT_MAX_KEYS
 
   function prune(list, windowMs, t) {
     return list.filter(ts => t - ts < windowMs)
   }
 
+  function newestHit(list) {
+    return list.length ? list[list.length - 1] : 0
+  }
+
+  function sweep(t) {
+    for (const [key, list] of hits) {
+      const recent = prune(list, HOUR_MS, t)
+      if (recent.length === 0) hits.delete(key)
+      else if (recent.length !== list.length) hits.set(key, recent)
+    }
+  }
+
+  function evictOldest() {
+    while (hits.size > keyBound) {
+      let oldestKey = null
+      let oldestTs = Infinity
+      for (const [key, list] of hits) {
+        const last = newestHit(list)
+        if (last < oldestTs) {
+          oldestTs = last
+          oldestKey = key
+        }
+      }
+      if (oldestKey == null) break
+      hits.delete(oldestKey)
+    }
+  }
+
   return {
     check(ip) {
       const t = now()
+      sweep(t)
       const key = ip || 'unknown'
       const current = hits.get(key) || []
-      const recent = prune(current, 60 * 60 * 1000, t)
-      const lastMinute = recent.filter(ts => t - ts < 60 * 1000)
+      const recent = prune(current, HOUR_MS, t)
+      const lastMinute = recent.filter(ts => t - ts < MINUTE_MS)
       if (lastMinute.length >= perMinute) {
-        const retryAfter = Math.max(1, Math.ceil((60 * 1000 - (t - lastMinute[0])) / 1000))
-        hits.set(key, recent)
+        const retryAfter = Math.max(1, Math.ceil((MINUTE_MS - (t - lastMinute[0])) / 1000))
+        if (recent.length) hits.set(key, recent)
+        else hits.delete(key)
         return { ok: false, retryAfter }
       }
       if (recent.length >= perHour) {
-        const retryAfter = Math.max(1, Math.ceil((60 * 60 * 1000 - (t - recent[0])) / 1000))
+        const retryAfter = Math.max(1, Math.ceil((HOUR_MS - (t - recent[0])) / 1000))
         hits.set(key, recent)
         return { ok: false, retryAfter }
       }
       recent.push(t)
       hits.set(key, recent)
+      evictOldest()
       return { ok: true }
+    },
+    size() {
+      return hits.size
     },
   }
 }

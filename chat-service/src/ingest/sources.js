@@ -116,12 +116,13 @@ export function loadSources({ articlesDir, contentDir, embeddingModel }) {
     const repoName = String(item.repo || '').split('/').pop() || fileName.replace(/\.md$/, '')
     const title = titleFromMarkdown(parsed.content, repoName)
     const cleaned = cleanMarkdown(parsed.content)
-    const normalised = `${title}\n${cleaned}`
+    const url = item.url || `https://github.com/${item.repo}`
+    const normalised = `${title}\n${url}\n${cleaned}`
     sources.push({
       sourceType: 'readme',
       sourceKey: `readme:${repoName}`,
       title: `${repoName} README`,
-      url: item.url || `https://github.com/${item.repo}`,
+      url,
       body: parsed.content,
       normalised,
       contentHash: documentHash({ text: normalised, embeddingModel }),

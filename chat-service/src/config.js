@@ -13,6 +13,7 @@ export const PRICE_DEEPSEEK_IN_PER_M = 0.3
 export const PRICE_DEEPSEEK_OUT_PER_M = 1.2
 export const PRICE_OPENAI_IN_PER_M = 0.1
 export const PRICE_OPENAI_OUT_PER_M = 0.5
+export const DEFAULT_EMBED_TIMEOUT_MS = 10000
 
 function nonEmpty(value) {
   return typeof value === 'string' && value.trim().length > 0
@@ -103,6 +104,7 @@ export function loadConfig(env = process.env) {
     rateLimitPerMinute: numberOr(env.RATE_LIMIT_PER_MINUTE, 10),
     rateLimitPerHour: numberOr(env.RATE_LIMIT_PER_HOUR, 60),
     dailySpendCapUsd: numberOr(env.DAILY_SPEND_CAP_USD, 1),
+    embedTimeoutMs: numberOr(env.EMBED_TIMEOUT_MS, DEFAULT_EMBED_TIMEOUT_MS),
     trustProxy: String(env.TRUST_PROXY || '').toLowerCase() === 'true',
     allowedOrigins: env.ALLOWED_ORIGINS,
     siteUrl: 'https://finallynero.dev',

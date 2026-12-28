@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import test from 'node:test'
 import { runIngest } from '../src/ingest/run.js'
 import { startServer } from '../src/server.js'
 import { loadConfig } from '../src/config.js'
+import { retrieveChunks } from '../src/chat/retrieve.js'
+import { estimateReservation, readTodayUsage } from '../src/security/budget.js'
+import { NOTHING_FOUND_MESSAGE } from '../src/chat/prompt.js'
 import {
   TEST_DB,
   skipIfNoDb,
@@ -19,6 +23,41 @@ import {
   writeContentTree,
   topicEmbedding,
 } from './helpers.js'
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function axisEmbedding(index, mix = 0) {
+  const values = new Array(1536).fill(0)
+  values[0] = 1
+  if (index > 0) values[index] = mix
+  const norm = Math.sqrt(values.reduce((sum, n) => sum + n * n, 0)) || 1
+  return values.map(n => n / norm)
+}
+
+async function reservationCount(pool) {
+  const result = await pool.query('SELECT COUNT(*)::int AS n FROM usage_reservations')
+  return result.rows[0].n
+}
+
+function postChat(url, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost:8000',
+          'Content-Type': 'application/json',
+        },
+      },
+      res => resolve({ req, res })
+    )
+    req.on('error', reject)
+    req.end(JSON.stringify(body))
+  })
+}
 
 test('database tests require TEST_DATABASE_URL', t => {
   if (!TEST_DB) {
@@ -557,4 +596,452 @@ test('startup ingest failure keeps serving the previous index', async t => {
   assert.equal(chat.response.status, 200)
   void first
   void second
+})
+
+test('query embedding timeout returns 504 and a client abort cancels embedQuery', async t => {
+  if (skipIfNoDb(t)) return
+  const pool = await openTestDb()
+  t.after(() => pool.end())
+  await insertDocument(pool, {
+    sourceType: 'profile',
+    sourceKey: 'profile:about',
+    title: 'About Nero',
+    url: 'https://finallynero.dev/about/',
+    chunks: [{ content: 'Nero writes about software.', embedding: topicEmbedding('nero') }],
+  })
+
+  const slow = await startTestServer({
+    pool,
+    config: testConfig({ EMBED_TIMEOUT_MS: '80' }),
+    embedQuery: async (text, { signal } = {}) => {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 1500)
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        })
+      })
+      return { embedding: topicEmbedding(text), tokens: 4 }
+    },
+  })
+  t.after(() => slow.close())
+  const started = Date.now()
+  const timed = await request(`${slow.url}/v1/chat`, {
+    method: 'POST',
+    body: { messages: [{ role: 'user', content: 'Who is Nero?' }] },
+  })
+  assert.equal(timed.response.status, 504)
+  assert.equal(timed.json.error, 'timeout')
+  assert.equal(Date.now() - started < 1200, true)
+
+  let captured = null
+  const abortable = await startTestServer({
+    pool,
+    embedQuery: async (text, { signal } = {}) => {
+      captured = signal
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 2000)
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        })
+      })
+      return { embedding: topicEmbedding(text), tokens: 4 }
+    },
+  })
+  t.after(() => abortable.close())
+  const req = http.request(`${abortable.url}/v1/chat`, {
+    method: 'POST',
+    headers: {
+      Origin: 'http://localhost:8000',
+      'Content-Type': 'application/json',
+    },
+  })
+  req.on('error', () => {})
+  req.end(JSON.stringify({ messages: [{ role: 'user', content: 'Who is Nero?' }] }))
+  const waitStarted = Date.now()
+  while (!captured && Date.now() - waitStarted < 1000) await sleep(10)
+  req.destroy()
+  await sleep(80)
+  assert.equal(Boolean(captured), true)
+  assert.equal(captured.aborted, true)
+})
+
+test('client disconnect mid stream aborts upstream, completed responses do not', async t => {
+  if (skipIfNoDb(t)) return
+  const pool = await openTestDb()
+  t.after(() => pool.end())
+  await insertDocument(pool, {
+    sourceType: 'profile',
+    sourceKey: 'profile:about',
+    title: 'About Nero',
+    url: 'https://finallynero.dev/about/',
+    chunks: [{ content: 'Nero writes about software.', embedding: topicEmbedding('nero') }],
+  })
+
+  let captured = null
+  const server = await startTestServer({
+    pool,
+    streamChat: async ({ signal }) => {
+      captured = signal
+      return (async function* () {
+        yield { choices: [{ delta: { content: 'Nero writes software. ' } }] }
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 2000)
+          signal.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          })
+        })
+        yield {
+          choices: [{ delta: { content: 'More. [S1]\nFOLLOWUPS: Who is Nero? | What has Nero written?' } }],
+        }
+      })()
+    },
+  })
+  t.after(() => server.close())
+
+  const pending = postChat(`${server.url}/v1/chat`, {
+    messages: [{ role: 'user', content: 'Who is Nero?' }],
+  })
+  const conn = await pending
+  await new Promise((resolve, reject) => {
+    conn.res.once('data', resolve)
+    conn.res.once('error', reject)
+  })
+  conn.req.on('error', () => {})
+  conn.req.destroy()
+  conn.res.destroy()
+  await sleep(80)
+  assert.equal(Boolean(captured), true)
+  assert.equal(captured.aborted, true)
+
+  captured = null
+  const finished = await startTestServer({
+    pool,
+    streamChat: async ({ signal }) => {
+      captured = signal
+      return (async function* () {
+        yield {
+          choices: [
+            {
+              delta: {
+                content: 'Nero writes software. [S1]\nFOLLOWUPS: Who is Nero? | What has Nero written?',
+              },
+            },
+          ],
+        }
+        yield { usage: { prompt_tokens: 12, completion_tokens: 8 } }
+      })()
+    },
+  })
+  t.after(() => finished.close())
+  const chat = await request(`${finished.url}/v1/chat`, {
+    method: 'POST',
+    body: { messages: [{ role: 'user', content: 'Who is Nero?' }] },
+  })
+  assert.equal(chat.response.status, 200)
+  await sleep(30)
+  assert.equal(Boolean(captured), true)
+  assert.equal(captured.aborted, false)
+})
+
+test('budget reservations stop concurrent overshoot, release after finish or error, and mid-stream errors still record usage', async t => {
+  if (skipIfNoDb(t)) return
+  const pool = await openTestDb()
+  t.after(() => pool.end())
+  await insertDocument(pool, {
+    sourceType: 'profile',
+    sourceKey: 'profile:about',
+    title: 'About Nero',
+    url: 'https://finallynero.dev/about/',
+    chunks: [{ content: 'Nero writes about software.', embedding: topicEmbedding('nero') }],
+  })
+
+  const config = testConfig()
+  const estimate = estimateReservation({
+    searchText: 'Who is Nero?',
+    messages: [{ role: 'user', content: 'Who is Nero?' }],
+    prices: config.prices,
+  })
+  let releaseHold
+  const hold = new Promise(resolve => {
+    releaseHold = resolve
+  })
+  const capped = await startTestServer({
+    pool,
+    config: testConfig({ DAILY_SPEND_CAP_USD: String(estimate.cost * 1.5) }),
+    streamChat: async () => {
+      await hold
+      return (async function* () {
+        yield {
+          choices: [
+            {
+              delta: {
+                content: 'Nero writes software. [S1]\nFOLLOWUPS: Who is Nero? | What has Nero written?',
+              },
+            },
+          ],
+        }
+        yield { usage: { prompt_tokens: 10, completion_tokens: 6 } }
+      })()
+    },
+  })
+  t.after(() => capped.close())
+
+  const body = { messages: [{ role: 'user', content: 'Who is Nero?' }] }
+  const first = request(`${capped.url}/v1/chat`, { method: 'POST', body })
+  const startedWait = Date.now()
+  while ((await reservationCount(pool)) === 0 && Date.now() - startedWait < 1000) {
+    await sleep(20)
+  }
+  assert.equal((await reservationCount(pool)) > 0, true)
+  const second = await request(`${capped.url}/v1/chat`, { method: 'POST', body })
+  assert.equal(second.response.status, 503)
+  assert.equal(second.json.error, 'budget_exceeded')
+  releaseHold()
+  const firstResult = await first
+  assert.equal(firstResult.response.status, 200)
+  assert.equal(await reservationCount(pool), 0)
+  const afterConcurrent = await readTodayUsage(pool)
+  assert.equal(afterConcurrent.est_cost_usd <= estimate.cost * 1.5 + 1e-6, true)
+
+  const failing = await startTestServer({
+    pool,
+    embedQuery: async () => {
+      throw new Error('embed failed')
+    },
+  })
+  t.after(() => failing.close())
+  const embedFail = await request(`${failing.url}/v1/chat`, { method: 'POST', body })
+  assert.equal(embedFail.response.status, 502)
+  assert.equal(await reservationCount(pool), 0)
+
+  const interrupted = await startTestServer({
+    pool,
+    streamChat: async () =>
+      (async function* () {
+        yield { choices: [{ delta: { content: 'Partial answer about Nero. ' } }] }
+        throw new Error('provider dropped')
+      })(),
+  })
+  t.after(() => interrupted.close())
+  const beforeStream = await readTodayUsage(pool)
+  const broken = await request(`${interrupted.url}/v1/chat`, { method: 'POST', body })
+  assert.equal(broken.response.status, 200)
+  assert.equal(broken.events.some(event => event.event === 'error'), true)
+  const afterStream = await readTodayUsage(pool)
+  assert.equal(afterStream.prompt_tokens > beforeStream.prompt_tokens, true)
+  assert.equal(afterStream.completion_tokens > beforeStream.completion_tokens, true)
+  assert.equal(await reservationCount(pool), 0)
+
+  await pool.query(
+    `INSERT INTO usage_reservations (id, day, est_cost_usd, created_at)
+     VALUES ('stale', ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 1), 0.2, now() - interval '1 day')`
+  )
+  const nextDay = await startTestServer({
+    pool,
+    config: testConfig({ DAILY_SPEND_CAP_USD: '1' }),
+  })
+  t.after(() => nextDay.close())
+  const afterStale = await request(`${nextDay.url}/v1/chat`, { method: 'POST', body })
+  assert.equal(afterStale.response.status, 200)
+  const leftover = await pool.query(`SELECT 1 FROM usage_reservations WHERE id = 'stale'`)
+  assert.equal(leftover.rowCount, 0)
+})
+
+test('page boost can lift a current page chunk into the top 8', async t => {
+  if (skipIfNoDb(t)) return
+  const pool = await openTestDb()
+  t.after(() => pool.end())
+
+  for (let i = 1; i <= 8; i++) {
+    await insertDocument(pool, {
+      sourceType: 'profile',
+      sourceKey: `profile:other-${i}`,
+      title: `Other ${i}`,
+      url: 'https://finallynero.dev/about/',
+      chunks: [
+        {
+          content: `Distractor chunk ${i} about unrelated notes.`,
+          embedding: axisEmbedding(i, 0.02 * i),
+        },
+      ],
+    })
+  }
+  const pageId = Number(
+    await insertDocument(pool, {
+      sourceType: 'post',
+      sourceKey: 'post:/scss-cheatsheet/',
+      title: 'Scss Cheatsheet',
+      url: 'https://finallynero.dev/scss-cheatsheet/',
+      chunks: [
+        {
+          heading: 'What is SCSS',
+          content: 'SCSS is a CSS preprocessor with variables and mixins.',
+          embedding: axisEmbedding(9, 0.28),
+        },
+      ],
+    })
+  )
+
+  const query = axisEmbedding(0)
+  const withoutBoost = await retrieveChunks({
+    pool,
+    embedding: query,
+    minScore: 0.3,
+    currentPage: null,
+  })
+  assert.equal(withoutBoost.ranked.some(row => row.documentId === pageId), false)
+
+  const withBoost = await retrieveChunks({
+    pool,
+    embedding: query,
+    minScore: 0.3,
+    currentPage: { id: pageId, title: 'Scss Cheatsheet', url: 'https://finallynero.dev/scss-cheatsheet/' },
+  })
+  assert.equal(withBoost.ranked.some(row => row.documentId === pageId), true)
+  assert.equal(withBoost.kept.some(row => row.documentId === pageId), true)
+})
+
+test('page-aware questions use the current post instead of nothing found, and unknown paths stay out of the prompt', async t => {
+  if (skipIfNoDb(t)) return
+  const pool = await openTestDb()
+  t.after(() => pool.end())
+
+  await insertDocument(pool, {
+    sourceType: 'post',
+    sourceKey: 'post:/scss-cheatsheet/',
+    title: 'Scss Cheatsheet',
+    url: 'https://finallynero.dev/scss-cheatsheet/',
+    chunks: [
+      {
+        heading: 'What is SCSS',
+        content: 'SCSS is a CSS preprocessor. This post covers variables, nesting and mixins.',
+        embedding: topicEmbedding('scss css'),
+      },
+    ],
+  })
+  await insertDocument(pool, {
+    sourceType: 'post',
+    sourceKey: 'post:/customer-support-ai-case-study-part-2/',
+    title: 'Customer Support AI Case Study (Part 2)',
+    url: 'https://finallynero.dev/customer-support-ai-case-study-part-2/',
+    chunks: [
+      {
+        heading: 'What the platform does',
+        content: 'The support triage platform stores Tickets, Runs and Annotations.',
+        embedding: axisEmbedding(12, 1),
+      },
+    ],
+  })
+
+  const prompts = []
+  const server = await startTestServer({
+    pool,
+    embedQuery: async text => ({ embedding: topicEmbedding(text), tokens: 6 }),
+    streamChat: async ({ messages }) => {
+      prompts.push(messages[0].content)
+      return (async function* () {
+        yield {
+          choices: [
+            {
+              delta: {
+                content:
+                  'This post covers the current page topic. [S1]\nFOLLOWUPS: What is SCSS? | What is a mixin?',
+              },
+            },
+          ],
+        }
+      })()
+    },
+  })
+  t.after(() => server.close())
+
+  const scss = await request(`${server.url}/v1/chat`, {
+    method: 'POST',
+    body: {
+      messages: [{ role: 'user', content: 'What does this cover?' }],
+      page: '/scss-cheatsheet/',
+    },
+  })
+  assert.equal(scss.response.status, 200)
+  const scssText = scss.events.filter(event => event.event === 'delta').map(event => event.data.text).join('')
+  assert.equal(scssText.includes(NOTHING_FOUND_MESSAGE), false)
+  assert.equal(prompts.at(-1).includes('Scss Cheatsheet'), true)
+
+  const support = await request(`${server.url}/v1/chat`, {
+    method: 'POST',
+    body: {
+      messages: [{ role: 'user', content: 'What else has he written on this topic?' }],
+      page: '/customer-support-ai-case-study-part-2/',
+    },
+  })
+  assert.equal(support.response.status, 200)
+  const supportText = support.events.filter(event => event.event === 'delta').map(event => event.data.text).join('')
+  assert.equal(supportText.includes(NOTHING_FOUND_MESSAGE), false)
+  assert.equal(prompts.at(-1).includes('Customer Support AI Case Study (Part 2)'), true)
+
+  const unknown = await request(`${server.url}/v1/chat`, {
+    method: 'POST',
+    body: {
+      messages: [{ role: 'user', content: 'Who is Nero?' }],
+      page: '/not-a-real-post/',
+    },
+  })
+  assert.equal(unknown.response.status, 200)
+  assert.equal(prompts.at(-1).includes('/not-a-real-post/'), false)
+  assert.equal(prompts.at(-1).includes('The visitor is not on a specific blog post.'), true)
+})
+
+test('changing a README citation URL re-indexes that document', async t => {
+  if (skipIfNoDb(t)) return
+  const pool = await openTestDb()
+  t.after(() => pool.end())
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const articlesDir = path.join(root, 'articles')
+  const contentDir = path.join(root, 'content')
+  writeContentTree(contentDir)
+  writePost(
+    articlesDir,
+    'post-a',
+    { path: '/post-a', title: 'Post A', date: '2024-01-01' },
+    'A stable post about golang database connections used by the server.'
+  )
+  await runIngest({
+    pool,
+    articlesDir,
+    contentDir,
+    embeddingModel: 'text-embedding-3-small',
+    embedTexts: embedFixture,
+  })
+  const before = await pool.query(
+    `SELECT url, content_hash FROM documents WHERE source_key = 'readme:demo'`
+  )
+  fs.writeFileSync(
+    path.join(contentDir, 'readmes.json'),
+    JSON.stringify([
+      {
+        repo: 'nero2009/demo',
+        branch: 'main',
+        path: 'README.md',
+        file: 'demo.md',
+        url: 'https://github.com/nero2009/demo-docs',
+      },
+    ])
+  )
+  const updated = await runIngest({
+    pool,
+    articlesDir,
+    contentDir,
+    embeddingModel: 'text-embedding-3-small',
+    embedTexts: embedFixture,
+  })
+  assert.equal(updated.docs_updated >= 1, true)
+  const after = await pool.query(
+    `SELECT url, content_hash FROM documents WHERE source_key = 'readme:demo'`
+  )
+  assert.equal(after.rows[0].url, 'https://github.com/nero2009/demo-docs')
+  assert.notEqual(after.rows[0].content_hash, before.rows[0].content_hash)
 })

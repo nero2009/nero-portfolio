@@ -6,16 +6,26 @@ const TOP_K = 8
 const MAX_SEND = 6
 
 const SHORT_OR_PRONOUN = /\b(it|that|this|they|them|those|these)\b/i
+const PAGE_REFERENCE =
+  /\b(this post|this topic|this page|this article|this blog|here|this|that|it)\b/i
 
-export function buildSearchText(messages) {
+export function refersToCurrentPage(question) {
+  return PAGE_REFERENCE.test(String(question || ''))
+}
+
+export function buildSearchText(messages, currentPage = null) {
   const users = messages.filter(message => message.role === 'user')
   const latest = users[users.length - 1]?.content || ''
   const previous = users[users.length - 2]?.content || ''
   const short = latest.trim().split(/\s+/).length <= 8
+  let text = latest
   if (previous && (short || SHORT_OR_PRONOUN.test(latest))) {
-    return `${previous}\n${latest}`
+    text = `${previous}\n${latest}`
   }
-  return latest
+  if (currentPage?.title && refersToCurrentPage(latest)) {
+    return `${currentPage.title}\n${text}`
+  }
+  return text
 }
 
 export async function findCurrentPage(pool, pagePath) {
@@ -33,6 +43,21 @@ export async function findCurrentPage(pool, pagePath) {
   return null
 }
 
+function mapChunkRow(row, score) {
+  return {
+    id: Number(row.id),
+    heading: row.heading,
+    anchor: row.anchor,
+    content: row.content,
+    documentId: Number(row.document_id),
+    title: row.title,
+    url: citeUrl(row.url, row.anchor, row.source_type),
+    sourceType: row.source_type,
+    sourceKey: row.source_key,
+    score,
+  }
+}
+
 export async function retrieveChunks({
   pool,
   embedding,
@@ -46,9 +71,8 @@ export async function retrieveChunks({
             1 - (c.embedding <=> $1::vector) AS score
      FROM chunks c
      JOIN documents d ON d.id = c.document_id
-     ORDER BY c.embedding <=> $1::vector
-     LIMIT $2`,
-    [vector, TOP_K]
+     ORDER BY c.embedding <=> $1::vector`,
+    [vector]
   )
 
   const ranked = result.rows.map(row => {
@@ -56,23 +80,28 @@ export async function retrieveChunks({
     if (currentPage && Number(row.document_id) === Number(currentPage.id)) {
       score += PAGE_BONUS
     }
-    return {
-      id: Number(row.id),
-      heading: row.heading,
-      anchor: row.anchor,
-      content: row.content,
-      documentId: Number(row.document_id),
-      title: row.title,
-      url: citeUrl(row.url, row.anchor, row.source_type),
-      sourceType: row.source_type,
-      sourceKey: row.source_key,
-      score,
-    }
+    return mapChunkRow(row, score)
   })
 
   ranked.sort((a, b) => b.score - a.score)
-  const kept = ranked.filter(row => row.score >= minScore).slice(0, MAX_SEND)
-  return { ranked, kept }
+  const top = ranked.slice(0, TOP_K)
+  const kept = top.filter(row => row.score >= minScore).slice(0, MAX_SEND)
+  return { ranked: top, kept }
+}
+
+export async function loadCurrentPageChunks(pool, currentPage, limit = MAX_SEND) {
+  if (!currentPage?.id) return []
+  const result = await pool.query(
+    `SELECT c.id, c.heading, c.anchor, c.content, c.document_id,
+            d.title, d.url, d.source_type, d.source_key
+     FROM chunks c
+     JOIN documents d ON d.id = c.document_id
+     WHERE c.document_id = $1
+     ORDER BY c.chunk_index
+     LIMIT $2`,
+    [currentPage.id, limit]
+  )
+  return result.rows.map(row => mapChunkRow(row, 1))
 }
 
 export function citeUrl(url, anchor, sourceType) {

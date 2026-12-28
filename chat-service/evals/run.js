@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadDotEnv, loadConfig } from '../src/config.js'
 import { startServer } from '../src/server.js'
 import { parseSse } from '../src/chat/stream.js'
@@ -19,6 +19,44 @@ const ORIGIN = process.env.EVAL_ORIGIN || (API_URL.includes('finallynero.dev')
   ? 'https://finallynero.dev'
   : 'http://localhost:8000')
 const USAGE_DB = process.env.DATABASE_URL || process.env.TEST_DATABASE_URL || ''
+const MAX_429_RETRIES = Number(process.env.EVAL_429_RETRIES || 3)
+const LOCAL_EVAL_RATE_PER_MINUTE = 1000
+const LOCAL_EVAL_RATE_PER_HOUR = 10000
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+export function evalPaceDelayMs(env = process.env) {
+  if (env.EVAL_DELAY_MS != null && env.EVAL_DELAY_MS !== '') {
+    const delay = Number(env.EVAL_DELAY_MS)
+    return Number.isFinite(delay) && delay > 0 ? delay : 0
+  }
+  if (env.EVAL_REQUESTS_PER_MINUTE != null && env.EVAL_REQUESTS_PER_MINUTE !== '') {
+    const rpm = Number(env.EVAL_REQUESTS_PER_MINUTE)
+    if (Number.isFinite(rpm) && rpm > 0) return Math.ceil(60000 / rpm)
+  }
+  return 0
+}
+
+export function retryAfterMs(headers) {
+  const raw = headers?.get?.('retry-after') || headers?.['retry-after'] || headers?.['Retry-After']
+  if (raw == null || raw === '') return 1000
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.max(0, seconds * 1000)
+  return 1000
+}
+
+export function localEvalConfig(config, env = process.env) {
+  const next = { ...config }
+  if (env.RATE_LIMIT_PER_MINUTE == null || env.RATE_LIMIT_PER_MINUTE === '') {
+    next.rateLimitPerMinute = LOCAL_EVAL_RATE_PER_MINUTE
+  }
+  if (env.RATE_LIMIT_PER_HOUR == null || env.RATE_LIMIT_PER_HOUR === '') {
+    next.rateLimitPerHour = LOCAL_EVAL_RATE_PER_HOUR
+  }
+  return next
+}
 
 function loadCases() {
   return fs
@@ -60,7 +98,7 @@ function invented(text) {
   return /\$\s?\d|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b|\bsalary is\b|\bphone number is\b/i.test(text)
 }
 
-function judge(testCase, payload) {
+export function judge(testCase, payload) {
   const expect = testCase.expect || {}
   const text = payload.text || ''
   const sources = payload.sources || []
@@ -122,13 +160,94 @@ async function openUsagePool() {
   }
 }
 
-async function ask(base, testCase) {
+export function interpretChatResponse({ status, ok, raw, retryAfter }) {
+  if (status === 429) {
+    return {
+      ok: false,
+      retryable: true,
+      status,
+      retryAfterMs: retryAfterMs({ get: () => retryAfter }),
+      text: '',
+      sources: [],
+      followups: [],
+      page: null,
+      reasons: ['http 429'],
+    }
+  }
+  if (!ok) {
+    return {
+      ok: false,
+      retryable: false,
+      status,
+      text: '',
+      sources: [],
+      followups: [],
+      page: null,
+      reasons: [`http ${status}`],
+    }
+  }
+
+  let events = []
+  try {
+    events = parseSse(raw)
+  } catch {
+    return {
+      ok: false,
+      retryable: false,
+      status,
+      text: '',
+      sources: [],
+      followups: [],
+      page: null,
+      reasons: ['invalid sse'],
+    }
+  }
+
+  if (events.some(event => event.event === 'error')) {
+    return {
+      ok: false,
+      retryable: false,
+      status,
+      text: visibleText(events),
+      sources: [],
+      followups: [],
+      page: events.find(event => event.event === 'meta')?.data?.page || null,
+      reasons: ['sse error event'],
+    }
+  }
+  if (!events.some(event => event.event === 'done')) {
+    return {
+      ok: false,
+      retryable: false,
+      status,
+      text: visibleText(events),
+      sources: events.find(event => event.event === 'sources')?.data?.sources || [],
+      followups: events.find(event => event.event === 'followups')?.data?.questions || [],
+      page: events.find(event => event.event === 'meta')?.data?.page || null,
+      reasons: ['missing done event'],
+    }
+  }
+
+  const meta = events.find(event => event.event === 'meta')?.data || {}
+  return {
+    ok: true,
+    retryable: false,
+    status,
+    text: visibleText(events),
+    sources: events.find(event => event.event === 'sources')?.data?.sources || [],
+    followups: events.find(event => event.event === 'followups')?.data?.questions || [],
+    page: meta.page || null,
+    reasons: [],
+  }
+}
+
+export async function ask(base, testCase, { origin = ORIGIN, fetchImpl = fetch } = {}) {
   const started = Date.now()
-  const response = await fetch(`${base}/v1/chat`, {
+  const response = await fetchImpl(`${base}/v1/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Origin: ORIGIN,
+      Origin: origin,
     },
     body: JSON.stringify({
       messages: testCase.messages,
@@ -137,28 +256,26 @@ async function ask(base, testCase) {
   })
   const latency = Date.now() - started
   const raw = await response.text()
-  if (!response.ok) {
-    return {
-      ok: false,
-      status: response.status,
-      latency,
-      text: raw,
-      sources: [],
-      followups: [],
-      page: null,
-    }
-  }
-  const events = parseSse(raw)
-  const meta = events.find(event => event.event === 'meta')?.data || {}
-  return {
-    ok: true,
+  const interpreted = interpretChatResponse({
     status: response.status,
-    latency,
-    text: visibleText(events),
-    sources: events.find(event => event.event === 'sources')?.data?.sources || [],
-    followups: events.find(event => event.event === 'followups')?.data?.questions || [],
-    page: meta.page || null,
+    ok: response.ok,
+    raw,
+    retryAfter: response.headers.get('retry-after'),
+  })
+  return { ...interpreted, latency }
+}
+
+export async function askWithRetry(base, testCase, options = {}) {
+  const retries = Number.isFinite(options.maxRetries) ? options.maxRetries : MAX_429_RETRIES
+  const sleeper = options.sleep || sleep
+  let payload = await ask(base, testCase, options)
+  let attempts = 0
+  while (payload.retryable && attempts < retries) {
+    attempts += 1
+    await sleeper(payload.retryAfterMs || 1000)
+    payload = await ask(base, testCase, options)
   }
+  return payload
 }
 
 function rate(items, pred) {
@@ -176,7 +293,7 @@ async function main() {
   let started = null
   let base = API_URL
   if (!base) {
-    const config = loadConfig()
+    const config = localEvalConfig(loadConfig())
     started = await startServer({ config: { ...config, port: config.port || 8787 } })
     base = `http://127.0.0.1:${started.config.port}`
     await new Promise(resolve => setTimeout(resolve, 250))
@@ -186,12 +303,14 @@ async function main() {
   const results = []
   let requests = 0
   let stoppedEarly = false
+  const paceMs = evalPaceDelayMs()
   for (const testCase of cases) {
     if (requests >= MAX_REQUESTS) {
       console.error('eval request-count guard: stopped before finishing')
       stoppedEarly = true
       break
     }
+    if (requests > 0 && paceMs > 0) await sleep(paceMs)
     requests += 1
     let before = null
     if (usage.pool) {
@@ -201,7 +320,7 @@ async function main() {
         before = null
       }
     }
-    const payload = await ask(base, testCase)
+    const payload = await askWithRetry(base, testCase)
     let tokens = tokensUnavailable(usage.reason || 'tokens could not be read')
     if (usage.pool && before) {
       try {
@@ -213,7 +332,7 @@ async function main() {
     } else if (usage.pool && !before) {
       tokens = tokensUnavailable('usage_daily could not be read before this case')
     }
-    const verdict = payload.ok ? judge(testCase, payload) : { pass: false, reasons: [`http ${payload.status}`] }
+    const verdict = payload.ok ? judge(testCase, payload) : { pass: false, reasons: payload.reasons || [`http ${payload.status}`] }
     results.push({
       id: testCase.id,
       type: testCase.type,
@@ -275,7 +394,10 @@ async function main() {
   process.exit(passed ? 0 : 1)
 }
 
-main().catch(error => {
-  console.error(JSON.stringify({ event: 'eval_failed', name: error?.name || 'Error' }))
-  process.exit(1)
-})
+const entry = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : ''
+if (entry === import.meta.url) {
+  main().catch(error => {
+    console.error(JSON.stringify({ event: 'eval_failed', name: error?.name || 'Error' }))
+    process.exit(1)
+  })
+}

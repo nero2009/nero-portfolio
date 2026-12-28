@@ -11,10 +11,11 @@ export async function embedTexts({
   model,
   client,
   embedFn,
+  signal,
 }) {
   if (!texts.length) return { embeddings: [], tokens: 0 }
   if (typeof embedFn === 'function') {
-    return embedFn(texts, { model })
+    return embedFn(texts, { model, signal })
   }
   const openai = client || createEmbeddingClient(apiKey)
   const embeddings = []
@@ -22,10 +23,13 @@ export async function embedTexts({
   const batchSize = 64
   for (let i = 0; i < texts.length; i += batchSize) {
     const batch = texts.slice(i, i + batchSize)
-    const response = await openai.embeddings.create({
-      model,
-      input: batch,
-    })
+    const response = await openai.embeddings.create(
+      {
+        model,
+        input: batch,
+      },
+      signal ? { signal } : undefined
+    )
     const ordered = [...response.data].sort((a, b) => a.index - b.index)
     for (const item of ordered) {
       if (!Array.isArray(item.embedding) || item.embedding.length !== EMBEDDING_DIMS) {

@@ -44,6 +44,7 @@ export async function resetSchema(pool) {
       DROP TABLE IF EXISTS chunks CASCADE;
       DROP TABLE IF EXISTS documents CASCADE;
       DROP TABLE IF EXISTS ingest_runs CASCADE;
+      DROP TABLE IF EXISTS usage_reservations CASCADE;
       DROP TABLE IF EXISTS usage_daily CASCADE;
       DROP TABLE IF EXISTS schema_migrations CASCADE;
     `)
