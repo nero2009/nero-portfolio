@@ -23,6 +23,7 @@ import {
   looksAboutNero,
   refersToCurrentPage,
   retrieveChunks,
+  selectPageAwareChunks,
 } from './chat/retrieve.js'
 import {
   NOTHING_FOUND_MESSAGE,
@@ -317,17 +318,41 @@ export function createApp(deps) {
 
       if (pageAware) {
         const hadKept = retrieved.kept.length > 0
-        const pageChunks = await loadCurrentPageChunks(pool, currentPage)
-        if (pageChunks.length) {
-          const seen = new Set()
-          const merged = []
-          for (const row of [...pageChunks, ...retrieved.kept]) {
-            if (seen.has(row.id)) continue
-            seen.add(row.id)
-            merged.push(row)
+        retrieved.kept = selectPageAwareChunks({
+          ranked: retrieved.ranked,
+          currentPage,
+          minScore: config.retrievalMinScore,
+        })
+        const hasPageChunk = retrieved.kept.some(
+          row => Number(row.documentId) === Number(currentPage.id)
+        )
+        if (!hasPageChunk) {
+          const pageChunks = await loadCurrentPageChunks(
+            pool,
+            currentPage,
+            queryEmbedding
+          )
+          if (pageChunks.length) {
+            const seen = new Set()
+            const combined = []
+            const othersAboveThreshold = retrieved.ranked.filter(
+              row =>
+                Number(row.documentId) !== Number(currentPage.id) &&
+                Number(row.score) >= config.retrievalMinScore
+            )
+            for (const row of [...pageChunks, ...othersAboveThreshold]) {
+              if (seen.has(row.id)) continue
+              seen.add(row.id)
+              combined.push(row)
+            }
+            combined.sort((a, b) => b.score - a.score)
+            retrieved.kept = selectPageAwareChunks({
+              ranked: combined,
+              currentPage,
+              minScore: Number.NEGATIVE_INFINITY,
+            })
+            if (!hadKept) fallback = 'page_chunks'
           }
-          retrieved.kept = merged.slice(0, 6)
-          if (!hadKept) fallback = 'page_chunks'
         }
       }
       chunkIds = retrieved.kept.map(row => row.id)

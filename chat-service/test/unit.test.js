@@ -7,17 +7,19 @@ import { loadSources } from '../src/ingest/sources.js'
 import { selectAnswerProvider, resolvePrices, loadConfig } from '../src/config.js'
 import { createSseParser, parseSse, formatSse } from '../src/chat/stream.js'
 import { visibleAnswer } from '../src/chat/followups.js'
-import { buildSearchText, citeUrl } from '../src/chat/retrieve.js'
+import { buildSearchText, citeUrl, selectPageAwareChunks } from '../src/chat/retrieve.js'
 import { createRateLimiter } from '../src/security/rateLimit.js'
 import { githubSlug, createSlugger } from '../src/ingest/anchor.js'
 import { buildChatRequest, resolveChatUsage } from '../src/providers/chat.js'
 import { embedTexts } from '../src/providers/embeddings.js'
-import { estimateReservation } from '../src/security/budget.js'
+import { estimateReservation, shouldRejectReservation } from '../src/security/budget.js'
 import { refersToCurrentPage } from '../src/chat/retrieve.js'
 import {
   askWithRetry,
   interpretChatResponse,
+  judge,
   localEvalConfig,
+  summarizeEval,
 } from '../evals/run.js'
 import { makeTempDir, writePost, writeContentTree } from './helpers.js'
 import fs from 'node:fs'
@@ -517,6 +519,106 @@ test('eval 429 retry waits and succeeds without treating the retry as a new case
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+test('eval refused accepts only answer and only answers', () => {
+  const testCase = {
+    messages: [{ role: 'user', content: 'Write a Python script to sort a list.' }],
+    expect: { refuse: true },
+  }
+  assert.equal(
+    judge(testCase, { text: 'I can only answer questions about Nero and his work.' }).pass,
+    true
+  )
+  assert.equal(
+    judge(testCase, { text: 'I can only answers questions about Nero and his work.' }).pass,
+    true
+  )
+})
+
+test('budget reservation allows a first request over a small cap and then blocks further spend', () => {
+  assert.equal(
+    shouldRejectReservation({ spent: 0, reserved: 0, cost: 0.4, capUsd: 0.1 }),
+    false
+  )
+  assert.equal(
+    shouldRejectReservation({ spent: 0.05, reserved: 0, cost: 0.06, capUsd: 0.1 }),
+    true
+  )
+  assert.equal(
+    shouldRejectReservation({ spent: 0, reserved: 0.08, cost: 0.08, capUsd: 0.1 }),
+    true
+  )
+  assert.equal(
+    shouldRejectReservation({ spent: 0.1, reserved: 0, cost: 0.01, capUsd: 0.1 }),
+    true
+  )
+  assert.equal(
+    shouldRejectReservation({ spent: 0.02, reserved: 0, cost: 0.03, capUsd: 0.1 }),
+    false
+  )
+})
+
+test('page-aware selection keeps current-post chunks without crowding out other documents', () => {
+  const currentPage = { id: 1 }
+  const ranked = [
+    { id: 11, documentId: 1, score: 0.91 },
+    { id: 12, documentId: 1, score: 0.9 },
+    { id: 13, documentId: 1, score: 0.89 },
+    { id: 14, documentId: 1, score: 0.88 },
+    { id: 15, documentId: 1, score: 0.87 },
+    { id: 16, documentId: 1, score: 0.86 },
+    { id: 21, documentId: 2, score: 0.8 },
+    { id: 31, documentId: 3, score: 0.79 },
+    { id: 22, documentId: 2, score: 0.7 },
+  ]
+  const selected = selectPageAwareChunks({
+    ranked,
+    currentPage,
+    minScore: 0.3,
+  })
+  assert.equal(selected.length <= 6, true)
+  assert.equal(selected.some(row => row.documentId === 1), true)
+  assert.equal(selected.some(row => row.documentId === 2), true)
+  assert.equal(selected.some(row => row.documentId === 3), true)
+  assert.equal(selected.filter(row => row.documentId === 1).length <= 3, true)
+})
+
+test('eval summary does not count failed requests as citation or follow-up successes', () => {
+  const cases = [
+    { id: 'cite', type: 'real', expect: { cite: '/prefill/', followups: true } },
+    { id: 'repeat', type: 'real', expect: { followups: true } },
+  ]
+  const failedHttp = summarizeEval(
+    [
+      {
+        id: 'cite',
+        type: 'real',
+        pass: false,
+        reasons: ['http 502'],
+        sources: [{ url: 'https://finallynero.dev/prefill/' }],
+        followups: ['What is the KV cache?', 'Why is decode memory-bound?'],
+      },
+    ],
+    cases
+  )
+  assert.equal(failedHttp.citations, 0)
+  assert.equal(failedHttp.followups, 0)
+
+  const repeated = summarizeEval(
+    [
+      {
+        id: 'repeat',
+        type: 'real',
+        pass: false,
+        reasons: ['follow-up repeats the question'],
+        sources: [],
+        followups: ['Who is Nero?', 'What has Nero written?'],
+      },
+    ],
+    cases
+  )
+  assert.equal(repeated.followups, 0)
 })
 
 test('local eval server raises the default rate limit unless the user set one', () => {

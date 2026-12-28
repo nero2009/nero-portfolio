@@ -1099,6 +1099,7 @@ pre[class*='language-'] {
 .chat-widget__send,
 .chat-widget__stop,
 .chat-widget__suggestion,
+.chat-widget__followup,
 .chat-widget__model button {
   font: inherit;
   cursor: pointer;
@@ -1275,6 +1276,47 @@ pre[class*='language-'] {
 
 .chat-widget__cutoff {
   font-size: 0.8rem;
+}
+
+.chat-widget__sources {
+  margin: 0;
+  padding: 0 0 0 1.1em;
+  color: #3a4f5c;
+  font-size: 0.8rem;
+  line-height: 1.4;
+
+  a {
+    color: #111;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+.chat-widget__followups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.chat-widget__followup {
+  text-align: left;
+  background: #fff;
+  color: #222;
+  border: 1px solid #eaeaea;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+
+  &:hover {
+    border-color: #94b2c6;
+  }
+
+  &:disabled {
+    cursor: default;
+  }
 }
 
 .chat-widget__notice {

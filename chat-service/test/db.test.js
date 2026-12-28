@@ -892,7 +892,7 @@ test('page boost can lift a current page chunk into the top 8', async t => {
     minScore: 0.3,
     currentPage: null,
   })
-  assert.equal(withoutBoost.ranked.some(row => row.documentId === pageId), false)
+  assert.equal(withoutBoost.ranked.slice(0, 8).some(row => row.documentId === pageId), false)
 
   const withBoost = await retrieveChunks({
     pool,
@@ -900,7 +900,7 @@ test('page boost can lift a current page chunk into the top 8', async t => {
     minScore: 0.3,
     currentPage: { id: pageId, title: 'Scss Cheatsheet', url: 'https://finallynero.dev/scss-cheatsheet/' },
   })
-  assert.equal(withBoost.ranked.some(row => row.documentId === pageId), true)
+  assert.equal(withBoost.ranked.slice(0, 8).some(row => row.documentId === pageId), true)
   assert.equal(withBoost.kept.some(row => row.documentId === pageId), true)
 })
 

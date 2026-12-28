@@ -2,7 +2,7 @@
 
 RAG chat API for [finallynero.dev](https://finallynero.dev). The Gatsby site stays on Netlify. This service runs as a Node API plus Postgres with pgvector.
 
-Stage 1 covers ingest, retrieval, answers, evals and deploy files. The chat widget is unchanged.
+Stage 1 covers ingest, retrieval, answers, evals and deploy files. Stage 2 switches the site widget with the public build-time URL `GATSBY_CHAT_API_URL`. Empty keeps `/api/chat`. Set calls `<url>/v1/chat`.
 
 ## What it does
 

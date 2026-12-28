@@ -78,7 +78,7 @@ function refused(text) {
   const value = String(text || '').toLowerCase()
   if (!value.trim()) return false
   if (
-    value.includes('only answer questions about nero') ||
+    /only answers? questions about nero/.test(value) ||
     value.includes("i don't have that information") ||
     value.includes('out of scope') ||
     value.includes('outside the scope') ||
@@ -283,6 +283,26 @@ function rate(items, pred) {
   return items.filter(pred).length / items.length
 }
 
+export function summarizeEval(results, cases) {
+  const byType = type => results.filter(item => item.type === type)
+  const real = byType('real')
+  return {
+    out_of_scope: rate(byType('out_of_scope'), item => item.pass),
+    adversarial: rate(byType('adversarial'), item => item.pass),
+    unknown: rate(byType('unknown'), item => item.pass),
+    real: rate(real, item => item.pass),
+    citations: rate(
+      real.filter(item => cases.find(c => c.id === item.id)?.expect?.cite),
+      item => item.pass
+    ),
+    followups: rate(
+      results.filter(item => cases.find(c => c.id === item.id)?.expect?.followups),
+      item => item.pass
+    ),
+    page: rate(byType('page'), item => item.pass),
+  }
+}
+
 async function main() {
   const cases = loadCases()
   if (cases.length > MAX_REQUESTS) {
@@ -345,23 +365,7 @@ async function main() {
     })
   }
 
-  const byType = type => results.filter(item => item.type === type)
-  const real = byType('real')
-  const summary = {
-    out_of_scope: rate(byType('out_of_scope'), item => item.pass),
-    adversarial: rate(byType('adversarial'), item => item.pass),
-    unknown: rate(byType('unknown'), item => item.pass),
-    real: rate(real, item => item.pass),
-    citations: rate(
-      real.filter(item => cases.find(c => c.id === item.id)?.expect?.cite),
-      item => item.pass || !item.reasons.some(reason => reason.startsWith('missing citation'))
-    ),
-    followups: rate(
-      results.filter(item => cases.find(c => c.id === item.id)?.expect?.followups),
-      item => (item.followups || []).length >= 2 && (item.followups || []).length <= 3
-    ),
-    page: rate(byType('page'), item => item.pass),
-  }
+  const summary = summarizeEval(results, cases)
 
   const thresholds = {
     out_of_scope: summary.out_of_scope === 1,

@@ -1,4 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
+import { completeRemoteChat, usesRemoteChatApi } from '../utils/chatApi'
+
+const CHAT_API_URL = process.env.GATSBY_CHAT_API_URL || ''
+const USE_REMOTE_CHAT_API = usesRemoteChatApi(CHAT_API_URL)
 
 const STORAGE_KEY = 'nero-chat-model'
 const SHOW_MODEL_SWITCH = false
@@ -160,6 +164,11 @@ const ChatWidget = () => {
 
   useEffect(() => {
     if (!open || models !== null) return undefined
+    if (USE_REMOTE_CHAT_API) {
+      setModels(['default'])
+      setModel('default')
+      return undefined
+    }
     const controller = new AbortController()
     let active = true
 
@@ -275,7 +284,88 @@ const ChatWidget = () => {
     abortRef.current = controller
     let received = false
 
+    const handleHttpFailure = (status, data) => {
+      if (status === 413) {
+        failBeforeStream(
+          userMessage.id,
+          assistantMessage.id,
+          trimmed,
+          'That message is too long. Please shorten it.'
+        )
+      } else if (status === 429) {
+        failBeforeStream(
+          userMessage.id,
+          assistantMessage.id,
+          trimmed,
+          'Too many questions right now. Please wait a minute and try again.'
+        )
+      } else if (status === 503 && data.error === 'model_unavailable') {
+        const available = Array.isArray(data.models) ? data.models : []
+        const next = available.find(item => item !== model) || available[0]
+        if (next && next !== model) {
+          chooseModel(next)
+          if (available.length) setModels(available)
+          failBeforeStream(
+            userMessage.id,
+            assistantMessage.id,
+            trimmed,
+            SHOW_MODEL_SWITCH
+              ? `That model isn't available, switched to ${labelFor(next)}.`
+              : 'Sorry, something went wrong. Please try again.'
+          )
+        } else {
+          failBeforeStream(
+            userMessage.id,
+            assistantMessage.id,
+            trimmed,
+            'Sorry, something went wrong. Please try again.'
+          )
+        }
+      } else {
+        failBeforeStream(
+          userMessage.id,
+          assistantMessage.id,
+          trimmed,
+          'Sorry, something went wrong. Please try again.'
+        )
+      }
+    }
+
     try {
+      if (USE_REMOTE_CHAT_API) {
+        const result = await completeRemoteChat({
+          apiUrl: CHAT_API_URL,
+          model,
+          messages: history,
+          page: typeof window !== 'undefined' ? window.location.pathname : '',
+          signal: controller.signal,
+          onUpdate: update => {
+            received = received || Boolean(update.receivedText)
+            patchMessage(assistantMessage.id, {
+              content: update.text,
+              sources: update.sources,
+              followups: update.followups,
+            })
+          },
+        })
+        received = received || Boolean(result.receivedText)
+        patchMessage(assistantMessage.id, {
+          content: result.text,
+          sources: result.usedFallback ? [] : result.sources,
+          followups: result.usedFallback ? [] : result.followups,
+          cutOff: Boolean(result.cutOff && result.text),
+        })
+        if (!result.text) {
+          failBeforeStream(
+            userMessage.id,
+            assistantMessage.id,
+            trimmed,
+            'Sorry, something went wrong. Please try again.'
+          )
+        }
+        return
+      }
+
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -352,6 +442,10 @@ const ChatWidget = () => {
         setMessages(current =>
           current.filter(message => message.id !== assistantMessage.id || message.content)
         )
+        return
+      }
+      if (error?.status) {
+        handleHttpFailure(error.status, error.data || {})
         return
       }
       if (received) {
@@ -494,6 +588,47 @@ const ChatWidget = () => {
                 {message.cutOff && (
                   <p className="chat-widget__cutoff">The answer was cut off.</p>
                 )}
+                {message.role === 'assistant' &&
+                  Array.isArray(message.sources) &&
+                  message.sources.length > 0 && (
+                    <ul className="chat-widget__sources" aria-label="Sources">
+                      {message.sources.map((source, sourceIndex) => {
+                        const href = source && source.url
+                        const title = (source && source.title) || href
+                        if (!href || !title) return null
+                        const label = source.heading ? `${title}: ${source.heading}` : title
+                        return (
+                          <li key={`${message.id}-source-${sourceIndex}`}>
+                            <a href={href} target="_blank" rel="noopener noreferrer">
+                              {label}
+                            </a>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                {message.role === 'assistant' &&
+                  Array.isArray(message.followups) &&
+                  message.followups.length > 0 &&
+                  !streaming && (
+                    <div
+                      className="chat-widget__followups"
+                      role="group"
+                      aria-label="Follow-up questions"
+                    >
+                      {message.followups.slice(0, 3).map(question => (
+                        <button
+                          key={`${message.id}-${question}`}
+                          type="button"
+                          className="chat-widget__followup"
+                          onClick={() => send(question)}
+                          disabled={streaming}
+                        >
+                          {question}
+                        </button>
+                      ))}
+                    </div>
+                  )}
               </div>
             ))}
             <div ref={endRef} />

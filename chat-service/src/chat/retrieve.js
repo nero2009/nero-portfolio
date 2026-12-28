@@ -86,22 +86,77 @@ export async function retrieveChunks({
   ranked.sort((a, b) => b.score - a.score)
   const top = ranked.slice(0, TOP_K)
   const kept = top.filter(row => row.score >= minScore).slice(0, MAX_SEND)
-  return { ranked: top, kept }
+  return { ranked, kept }
 }
 
-export async function loadCurrentPageChunks(pool, currentPage, limit = MAX_SEND) {
+export function selectPageAwareChunks({
+  ranked,
+  currentPage,
+  minScore,
+  maxSend = MAX_SEND,
+  maxPageWhenOthers = 3,
+} = {}) {
+  const eligible = (ranked || []).filter(row => Number(row.score) >= minScore)
+  if (!currentPage?.id) return eligible.slice(0, maxSend)
+
+  const pageId = Number(currentPage.id)
+  const pageChunks = eligible.filter(row => Number(row.documentId) === pageId)
+  const otherChunks = eligible.filter(row => Number(row.documentId) !== pageId)
+
+  if (!otherChunks.length) return pageChunks.slice(0, maxSend)
+  if (!pageChunks.length) return otherChunks.slice(0, maxSend)
+
+  const reservedForOthers = Math.min(otherChunks.length, Math.max(1, maxSend - maxPageWhenOthers))
+  const pageLimit = Math.min(pageChunks.length, maxSend - reservedForOthers)
+  const selected = [
+    ...pageChunks.slice(0, pageLimit),
+    ...otherChunks.slice(0, maxSend - pageLimit),
+  ]
+  if (selected.length < maxSend) {
+    for (const row of [...pageChunks.slice(pageLimit), ...otherChunks.slice(maxSend - pageLimit)]) {
+      if (selected.length >= maxSend) break
+      if (selected.some(item => item.id === row.id)) continue
+      selected.push(row)
+    }
+  }
+  selected.sort((a, b) => b.score - a.score)
+  return selected.slice(0, maxSend)
+}
+
+export async function loadCurrentPageChunks(
+  pool,
+  currentPage,
+  embedding,
+  limit = MAX_SEND
+) {
   if (!currentPage?.id) return []
+  if (embedding == null) {
+    const result = await pool.query(
+      `SELECT c.id, c.heading, c.anchor, c.content, c.document_id,
+              d.title, d.url, d.source_type, d.source_key
+       FROM chunks c
+       JOIN documents d ON d.id = c.document_id
+       WHERE c.document_id = $1
+       ORDER BY c.chunk_index
+       LIMIT $2`,
+      [currentPage.id, limit]
+    )
+    return result.rows.map(row => mapChunkRow(row, 1))
+  }
+
+  const vector = typeof embedding === 'string' ? embedding : toVectorLiteral(embedding)
   const result = await pool.query(
     `SELECT c.id, c.heading, c.anchor, c.content, c.document_id,
-            d.title, d.url, d.source_type, d.source_key
+            d.title, d.url, d.source_type, d.source_key,
+            1 - (c.embedding <=> $2::vector) AS score
      FROM chunks c
      JOIN documents d ON d.id = c.document_id
      WHERE c.document_id = $1
-     ORDER BY c.chunk_index
-     LIMIT $2`,
-    [currentPage.id, limit]
+     ORDER BY c.embedding <=> $2::vector
+     LIMIT $3`,
+    [currentPage.id, vector, limit]
   )
-  return result.rows.map(row => mapChunkRow(row, 1))
+  return result.rows.map(row => mapChunkRow(row, Number(row.score) + PAGE_BONUS))
 }
 
 export function citeUrl(url, anchor, sourceType) {

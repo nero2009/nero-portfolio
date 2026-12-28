@@ -63,6 +63,18 @@ function budgetExceededError() {
   return error
 }
 
+export function shouldRejectReservation({ spent, reserved, cost, capUsd }) {
+  const outstanding = Number(spent || 0) + Number(reserved || 0)
+  const cap = Number(capUsd)
+  const estimate = Number(cost || 0)
+  if (outstanding >= cap) return true
+  // Allow the first request of the day even when the estimate is larger than
+  // the cap, so a small cap cannot block chat forever. After any spend or
+  // reservation, reject when this estimate would pass the cap.
+  if (outstanding > 0 && outstanding + estimate > cap + 1e-9) return true
+  return false
+}
+
 export async function assertBudget(pool, capUsd) {
   const usage = await readTodayUsage(pool)
   const reserved = await readOutstandingReserved(pool)
@@ -125,12 +137,7 @@ export async function reserveBudget(pool, { id, capUsd, estimate }) {
     const spent = Number(spentResult.rows[0]?.est_cost_usd || 0)
     const reserved = Number(reservedResult.rows[0]?.reserved || 0)
     const cost = Number(estimate?.cost || 0)
-    const outstanding = spent + reserved
-    if (outstanding >= capUsd) {
-      await client.query('ROLLBACK')
-      throw budgetExceededError()
-    }
-    if (reserved > 0 && outstanding + cost > capUsd + 1e-9) {
+    if (shouldRejectReservation({ spent, reserved, cost, capUsd })) {
       await client.query('ROLLBACK')
       throw budgetExceededError()
     }
