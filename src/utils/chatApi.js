@@ -95,15 +95,39 @@ function shouldFallback({
   status = 0,
   errorCode = '',
   networkError = false,
+  streamFailed = false,
 } = {}) {
   if (aborted) return false
   if (receivedText) return false
   if (status === 429) return false
   if (status === 400 || status === 403 || status === 413) return false
   if (status === 503 && errorCode === 'budget_exceeded') return false
+  if (streamFailed && (errorCode === 'rate_limited' || errorCode === 'budget_exceeded')) {
+    return false
+  }
   if (networkError) return true
   if (status >= 500) return true
+  if (streamFailed) return true
   return false
+}
+
+function isSafeHttpUrl(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return false
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function shouldRefocusChatAfterFollowup({
+  followupActivated = false,
+  streaming = false,
+  dialogOpen = false,
+} = {}) {
+  return Boolean(followupActivated && streaming && dialogOpen)
 }
 
 function abortError() {
@@ -154,6 +178,8 @@ async function readRemoteStream(response, onUpdate) {
   let followups = []
   let cutOff = false
   let sawDone = false
+  let sawError = false
+  let errorCode = ''
 
   const applyEvents = events => {
     for (const item of events) {
@@ -171,6 +197,10 @@ async function readRemoteStream(response, onUpdate) {
           .slice(0, 3)
       } else if (item.event === 'error') {
         cutOff = true
+        sawError = true
+        if (item.data && typeof item.data.error === 'string' && item.data.error) {
+          errorCode = item.data.error
+        }
       } else if (item.event === 'done') {
         sawDone = true
       }
@@ -187,7 +217,16 @@ async function readRemoteStream(response, onUpdate) {
   applyEvents(parser.flush())
 
   if (!sawDone && text) cutOff = true
-  return { text, sources, followups, cutOff, receivedText: text.length > 0 }
+  return {
+    text,
+    sources,
+    followups,
+    cutOff,
+    receivedText: text.length > 0,
+    sawDone,
+    sawError,
+    errorCode,
+  }
 }
 
 async function postChat({ url, body, signal, fetchImpl }) {
@@ -304,10 +343,33 @@ async function completeRemoteChat({
         lastFollowups = update.followups || lastFollowups
         if (onUpdate) onUpdate(update)
       })
+      receivedText = receivedText || Boolean(streamed.receivedText)
+      if (signal && signal.aborted) throw abortError()
+      const streamFailed =
+        !receivedText && (Boolean(streamed.sawError) || !streamed.sawDone)
+      if (
+        shouldFallback({
+          aborted: Boolean(signal && signal.aborted),
+          receivedText,
+          errorCode: streamed.errorCode,
+          streamFailed,
+        })
+      ) {
+        return fallback()
+      }
+      if (
+        streamFailed &&
+        (streamed.errorCode === 'rate_limited' || streamed.errorCode === 'budget_exceeded')
+      ) {
+        throw httpError(streamed.errorCode === 'rate_limited' ? 429 : 503, {
+          error: streamed.errorCode,
+        })
+      }
       return { ...streamed, usedFallback: false }
     } catch (error) {
       if (signal && signal.aborted) throw abortError()
       if (error && error.name === 'AbortError') throw error
+      if (error && error.status) throw error
       if (
         shouldFallback({
           aborted: Boolean(signal && signal.aborted),
@@ -355,5 +417,7 @@ exports.buildChatRequest = buildChatRequest
 exports.parseSseBlock = parseSseBlock
 exports.createSseParser = createSseParser
 exports.shouldFallback = shouldFallback
+exports.isSafeHttpUrl = isSafeHttpUrl
+exports.shouldRefocusChatAfterFollowup = shouldRefocusChatAfterFollowup
 exports.completeRemoteChat = completeRemoteChat
 exports.requestLegacyChat = requestLegacyChat

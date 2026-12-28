@@ -5,6 +5,8 @@ const {
   buildChatRequest,
   createSseParser,
   shouldFallback,
+  isSafeHttpUrl,
+  shouldRefocusChatAfterFollowup,
   completeRemoteChat,
 } = require('../src/utils/chatApi')
 
@@ -333,4 +335,210 @@ test('400, 403 and 413 do not fall back', async () => {
     )
     assert.deepEqual(calls, ['https://chat.example/v1/chat'])
   }
+})
+
+test('HTTP 200 stream with an error event before any text falls back to /api/chat', async () => {
+  const calls = []
+  const result = await completeRemoteChat({
+    apiUrl: 'https://chat.example',
+    model: 'default',
+    messages: [{ role: 'user', content: 'Who is Nero?' }],
+    page: '/',
+    fetchImpl: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body) })
+      if (url === 'https://chat.example/v1/chat') {
+        return sseStreamResponse([
+          'event: error\ndata: {"error":"stream_interrupted"}\n\n',
+        ])
+      }
+      if (url === '/api/chat') {
+        return textStreamResponse('Fallback after stream error.')
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  })
+  assert.equal(result.usedFallback, true)
+  assert.equal(result.text, 'Fallback after stream error.')
+  assert.deepEqual(
+    calls.map(call => call.url),
+    ['https://chat.example/v1/chat', '/api/chat']
+  )
+  assert.equal(
+    shouldFallback({ streamFailed: true, receivedText: false, errorCode: 'stream_interrupted' }),
+    true
+  )
+})
+
+test('HTTP 200 stream with error rate_limited or budget_exceeded before any text does not fall back', async () => {
+  for (const errorCode of ['rate_limited', 'budget_exceeded']) {
+    const calls = []
+    await assert.rejects(
+      () =>
+        completeRemoteChat({
+          apiUrl: 'https://chat.example',
+          model: 'default',
+          messages: [{ role: 'user', content: 'Who is Nero?' }],
+          page: '/',
+          fetchImpl: async url => {
+            calls.push(url)
+            if (url !== 'https://chat.example/v1/chat') {
+              throw new Error('fallback should not run')
+            }
+            return sseStreamResponse([`event: error\ndata: {"error":"${errorCode}"}\n\n`])
+          },
+        }),
+      error => error.code === errorCode
+    )
+    assert.deepEqual(calls, ['https://chat.example/v1/chat'])
+    assert.equal(
+      shouldFallback({ streamFailed: true, receivedText: false, errorCode }),
+      false
+    )
+  }
+})
+
+test('HTTP 200 stream that closes without done and without text falls back', async () => {
+  const calls = []
+  const result = await completeRemoteChat({
+    apiUrl: 'https://chat.example',
+    model: 'default',
+    messages: [{ role: 'user', content: 'Who is Nero?' }],
+    page: '/',
+    fetchImpl: async url => {
+      calls.push(url)
+      if (url === 'https://chat.example/v1/chat') {
+        return sseStreamResponse(['event: meta\ndata: {"request_id":"abc"}\n\n'])
+      }
+      if (url === '/api/chat') {
+        return textStreamResponse('Fallback after incomplete stream.')
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  })
+  assert.equal(result.usedFallback, true)
+  assert.equal(result.text, 'Fallback after incomplete stream.')
+  assert.deepEqual(calls, ['https://chat.example/v1/chat', '/api/chat'])
+  assert.equal(shouldFallback({ streamFailed: true, receivedText: false }), true)
+})
+
+test('an error event or missing done after text has arrived does not fall back', async () => {
+  const errorCalls = []
+  const afterError = await completeRemoteChat({
+    apiUrl: 'https://chat.example',
+    model: 'default',
+    messages: [{ role: 'user', content: 'Who is Nero?' }],
+    page: '/',
+    fetchImpl: async url => {
+      errorCalls.push(url)
+      if (url !== 'https://chat.example/v1/chat') {
+        throw new Error('fallback should not run')
+      }
+      return sseStreamResponse([
+        'event: delta\ndata: {"text":"Nero writes software."}\n\n',
+        'event: error\ndata: {"error":"stream_interrupted"}\n\n',
+      ])
+    },
+  })
+  assert.equal(afterError.usedFallback, false)
+  assert.equal(afterError.cutOff, true)
+  assert.equal(afterError.text, 'Nero writes software.')
+  assert.deepEqual(errorCalls, ['https://chat.example/v1/chat'])
+
+  const missingDoneCalls = []
+  const missingDone = await completeRemoteChat({
+    apiUrl: 'https://chat.example',
+    model: 'default',
+    messages: [{ role: 'user', content: 'Who is Nero?' }],
+    page: '/',
+    fetchImpl: async url => {
+      missingDoneCalls.push(url)
+      if (url !== 'https://chat.example/v1/chat') {
+        throw new Error('fallback should not run')
+      }
+      return sseStreamResponse(['event: delta\ndata: {"text":"Nero builds tools."}\n\n'])
+    },
+  })
+  assert.equal(missingDone.usedFallback, false)
+  assert.equal(missingDone.cutOff, true)
+  assert.equal(missingDone.text, 'Nero builds tools.')
+  assert.deepEqual(missingDoneCalls, ['https://chat.example/v1/chat'])
+  assert.equal(
+    shouldFallback({ streamFailed: true, receivedText: true, errorCode: 'stream_interrupted' }),
+    false
+  )
+})
+
+test('aborted HTTP 200 stream does not fall back', async () => {
+  const calls = []
+  const controller = new AbortController()
+  await assert.rejects(
+    () =>
+      completeRemoteChat({
+        apiUrl: 'https://chat.example',
+        model: 'default',
+        messages: [{ role: 'user', content: 'Who is Nero?' }],
+        page: '/',
+        signal: controller.signal,
+        fetchImpl: async url => {
+          calls.push(url)
+          if (url !== 'https://chat.example/v1/chat') {
+            throw new Error('fallback should not run')
+          }
+          controller.abort()
+          return sseStreamResponse([
+            'event: error\ndata: {"error":"stream_interrupted"}\n\n',
+          ])
+        },
+      }),
+    error => error.name === 'AbortError'
+  )
+  assert.deepEqual(calls, ['https://chat.example/v1/chat'])
+})
+
+test('source URLs are allowed only for http and https', () => {
+  assert.equal(isSafeHttpUrl('https://finallynero.dev/about/'), true)
+  assert.equal(isSafeHttpUrl('http://finallynero.dev/about/'), true)
+  assert.equal(isSafeHttpUrl('  https://finallynero.dev/work/  '), true)
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false)
+  assert.equal(isSafeHttpUrl('data:text/html,hello'), false)
+  assert.equal(isSafeHttpUrl('vbscript:msgbox(1)'), false)
+  assert.equal(isSafeHttpUrl('file:///etc/passwd'), false)
+  assert.equal(isSafeHttpUrl('/about/'), false)
+  assert.equal(isSafeHttpUrl(''), false)
+  assert.equal(isSafeHttpUrl(null), false)
+})
+
+test('follow-up unmount restores focus only while the dialog is streaming', () => {
+  assert.equal(
+    shouldRefocusChatAfterFollowup({
+      followupActivated: true,
+      streaming: true,
+      dialogOpen: true,
+    }),
+    true
+  )
+  assert.equal(
+    shouldRefocusChatAfterFollowup({
+      followupActivated: false,
+      streaming: true,
+      dialogOpen: true,
+    }),
+    false
+  )
+  assert.equal(
+    shouldRefocusChatAfterFollowup({
+      followupActivated: true,
+      streaming: false,
+      dialogOpen: true,
+    }),
+    false
+  )
+  assert.equal(
+    shouldRefocusChatAfterFollowup({
+      followupActivated: true,
+      streaming: true,
+      dialogOpen: false,
+    }),
+    false
+  )
 })

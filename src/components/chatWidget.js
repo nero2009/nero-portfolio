@@ -1,5 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
-import { completeRemoteChat, usesRemoteChatApi } from '../utils/chatApi'
+import {
+  completeRemoteChat,
+  isSafeHttpUrl,
+  shouldRefocusChatAfterFollowup,
+  usesRemoteChatApi,
+} from '../utils/chatApi'
 
 const CHAT_API_URL = process.env.GATSBY_CHAT_API_URL || ''
 const USE_REMOTE_CHAT_API = usesRemoteChatApi(CHAT_API_URL)
@@ -133,6 +138,7 @@ const ChatWidget = () => {
   const mountedRef = useRef(true)
   const idRef = useRef(0)
   const focusedOnOpen = useRef(false)
+  const followupActivatedRef = useRef(false)
 
   const [open, setOpen] = useState(false)
   const [models, setModels] = useState(null)
@@ -239,6 +245,30 @@ const ChatWidget = () => {
   }, [open, models])
 
   useEffect(() => {
+    if (!open) {
+      followupActivatedRef.current = false
+      return
+    }
+    if (
+      !shouldRefocusChatAfterFollowup({
+        followupActivated: followupActivatedRef.current,
+        streaming,
+        dialogOpen: open,
+      })
+    ) {
+      if (!streaming) followupActivatedRef.current = false
+      return
+    }
+    followupActivatedRef.current = false
+    const input = inputRef.current
+    if (input && !input.disabled) {
+      input.focus()
+      return
+    }
+    panelRef.current?.focus()
+  }, [open, streaming])
+
+  useEffect(() => {
     if (!open) return
     endRef.current?.scrollIntoView({ block: 'nearest' })
   }, [open, messages, notice, streaming])
@@ -264,9 +294,10 @@ const ChatWidget = () => {
     setNotice(nextNotice)
   }
 
-  const send = async text => {
+  const send = async (text, { fromFollowup = false } = {}) => {
     const trimmed = text.trim()
     if (!trimmed || sendingRef.current || !model) return
+    if (fromFollowup) followupActivatedRef.current = true
 
     const userMessage = { id: nextId(), role: 'user', content: trimmed }
     const assistantMessage = { id: nextId(), role: 'assistant', content: '' }
@@ -513,6 +544,7 @@ const ChatWidget = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Chat about Nero"
+          tabIndex={-1}
           onKeyDown={onPanelKeyDown}
         >
           <div className="chat-widget__header">
@@ -595,7 +627,7 @@ const ChatWidget = () => {
                       {message.sources.map((source, sourceIndex) => {
                         const href = source && source.url
                         const title = (source && source.title) || href
-                        if (!href || !title) return null
+                        if (!isSafeHttpUrl(href) || !title) return null
                         const label = source.heading ? `${title}: ${source.heading}` : title
                         return (
                           <li key={`${message.id}-source-${sourceIndex}`}>
@@ -621,7 +653,7 @@ const ChatWidget = () => {
                           key={`${message.id}-${question}`}
                           type="button"
                           className="chat-widget__followup"
-                          onClick={() => send(question)}
+                          onClick={() => send(question, { fromFollowup: true })}
                           disabled={streaming}
                         >
                           {question}
