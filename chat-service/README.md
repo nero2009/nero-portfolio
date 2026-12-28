@@ -39,7 +39,7 @@ Names only. Never commit values.
 | `PRICE_EMBED_PER_M` | Default `0.02`. |
 | `PRICE_CHAT_IN_PER_M` | Default follows the selected answer provider. |
 | `PRICE_CHAT_OUT_PER_M` | Default follows the selected answer provider. |
-| `TRUST_PROXY` | Set `true` behind the reverse proxy (host nginx) so the rate limiter can read the client hop. |
+| `TRUST_PROXY` | Set `true` behind host nginx. The rate limiter uses the first `X-Forwarded-For` entry, so nginx must overwrite that header with `$remote_addr`. |
 | `PORT` | Default `8787`. |
 | `NODE_ENV` | `production` allows only the production site origin. |
 | `REPO_ROOT` | Optional. Repo root used to find `src/articles`. |
@@ -167,7 +167,13 @@ Production compose publishes the API on `127.0.0.1:8787` only (localhost, never 
 2. Set the compose path to `chat-service/docker-compose.prod.yml`.
 3. Set the environment variable names listed above, including `POSTGRES_PASSWORD` and `OPENAI_API_KEY`. Add `DEEPSEEK_API_KEY` only if answers should use DeepSeek.
 4. Deploy. Dokploy builds with the repo as context when the compose file sets `context: ..`.
-5. On the VPS, point host nginx at `chat.finallynero.dev` so it proxies to `http://127.0.0.1:8787` with HTTPS.
+5. On the VPS, point host nginx at `chat.finallynero.dev` so it proxies to `http://127.0.0.1:8787` with HTTPS. Host nginx must overwrite `X-Forwarded-For` with:
+
+```
+proxy_set_header X-Forwarded-For $remote_addr;
+```
+
+Do not use `$proxy_add_x_forwarded_for`. That keeps a client-forged first entry and lets callers bypass the rate limit. If Cloudflare proxies in front of nginx, nginx must restore the real visitor IP first (`set_real_ip_from` for the Cloudflare IP ranges, plus `real_ip_header CF-Connecting-IP`), so `$remote_addr` is the visitor and not Cloudflare's edge IP.
 6. Create a DNS A record for `chat.finallynero.dev` pointing at the VPS.
 
 Dokploy auto-deploys on push to `master`. A new image starts, runs migrations, then scans `src/articles` and the committed content files. New posts are ingested automatically.
@@ -183,7 +189,7 @@ The database holds no original content. The named volume `chat_pgdata` keeps the
 
 Rollback: redeploy the previous image (for example from Dokploy or by rebuilding the previous commit). Widget rollback is stage 2 and is clearing `GATSBY_CHAT_API_URL`.
 
-SSE buffering: after the domain is live, open the browser Network tab and confirm `POST /v1/chat` arrives as a progressive `text/event-stream`. The API already sends `X-Accel-Buffering: no` and `Cache-Control: no-store`. If host nginx still buffers, disable proxy buffering for that location (`proxy_buffering off`) and check again.
+SSE buffering: after the domain is live, open the browser Network tab and confirm `POST /v1/chat` arrives as a progressive `text/event-stream`. The API already sends `X-Accel-Buffering: no` and `Cache-Control: no-store`. If host nginx still buffers, disable proxy buffering for that location (`proxy_buffering off`) and set `proxy_http_version 1.1;` and `proxy_set_header Connection "";`, then check again.
 
 ## Logs
 
