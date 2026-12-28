@@ -61,7 +61,6 @@ GitHub profile: https://github.com/nero2009
 - GitHub: https://github.com/nero2009
 - X/Twitter: @finallynero (linked from the site)
 - Site: https://finallynero.dev
-- About page: https://finallynero.dev/about/
 - Work page: https://finallynero.dev/work/
 
 ## What this chat does not cover

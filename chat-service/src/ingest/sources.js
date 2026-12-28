@@ -72,7 +72,7 @@ export function loadSources({ articlesDir, contentDir, embeddingModel }) {
       sourceType: 'profile',
       sourceKey: 'profile:about',
       title,
-      url: `${SITE}/about/`,
+      url: `${SITE}/`,
       body: parsed.content,
       normalised,
       contentHash: documentHash({ text: normalised, embeddingModel }),
